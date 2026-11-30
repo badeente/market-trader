@@ -376,7 +376,7 @@ jobs.work_jobs(Path(sys.argv[1]), total_seconds=25)
         while time.monotonic() < deadline:
             try:
                 status = Path(f'/proc/{child_pid}/stat').read_text().split()[2]
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 break
             if status == 'Z':
                 break
@@ -398,6 +398,43 @@ jobs.work_jobs(Path(sys.argv[1]), total_seconds=25)
             controller.wait(timeout=3)
         controller.stdout.close()
         controller.stderr.close()
+
+
+@pytest.mark.parametrize('gone_error', [ProcessLookupError, FileNotFoundError])
+def test_controller_death_proc_stat_disappearance_is_already_exited(tmp_path, monkeypatch, gone_error):
+    original = Path.read_text
+    observed = []
+    def disappearing_stat(path, *args, **kwargs):
+        if str(path).startswith('/proc/') and path.name == 'stat':
+            # Inject disappearance only once the actual worker is gone; otherwise
+            # the fixture itself could falsely skip waiting for inherited locks.
+            deadline = time.monotonic() + 3
+            while True:
+                try:
+                    raw = original(path, *args, **kwargs)
+                except (FileNotFoundError, ProcessLookupError):
+                    break
+                if raw.split()[2] == 'Z':
+                    break
+                assert time.monotonic() < deadline, 'worker did not exit in regression fixture'
+                time.sleep(0.01)
+            observed.append(str(path))
+            raise gone_error('worker vanished during procfs read')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', disappearing_stat)
+    test_controller_death_kills_real_worker_and_recovers_linked_run(tmp_path, 'running')
+    assert observed
+
+
+def test_controller_death_proc_stat_permission_error_is_not_hidden(tmp_path, monkeypatch):
+    original = Path.read_text
+    def denied_stat(path, *args, **kwargs):
+        if str(path).startswith('/proc/') and path.name == 'stat':
+            raise PermissionError('procfs denied')
+        return original(path, *args, **kwargs)
+    monkeypatch.setattr(Path, 'read_text', denied_stat)
+    with pytest.raises(PermissionError, match='procfs denied'):
+        test_controller_death_kills_real_worker_and_recovers_linked_run(tmp_path, 'running')
 
 
 def _synthetic_completed_run(queue, job):
