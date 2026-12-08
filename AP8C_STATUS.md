@@ -10,6 +10,17 @@ The approved protocol bytes are immutable:
 
 Their preparation-time proposal flags are historical. The separate approval receipt authorizes execution after the gates; do not rewrite the approved files to update flags.
 
+## Current deployment — 8 December 2026
+
+- Commit/push completed at `5bf16211485a3c55658f4bfdf0bfc11b1a4883e6`; remote `main` and clean tree verified in private `acceptance/ap8c-git-closure/closure.json`. Historical receipts remain unchanged; documented test-only EOF normalization is bound separately.
+- Andreas authorized internal deployment in Discord `1579889279964946473`. Published exact accepted AP8C report bytes plus a separate current-status HTML entry and exact copies of the AP8A/AP8B historical HTML references. No serving-wheel change/restart, no new fits/evaluation/replay, no JSON/model/raw publication.
+- Live entry: `http://10.10.1.136:8086/reports/ap8c-abschluss-20261208.html`; exact original: `/reports/ap8c-final-20261204.html`. Existing report gallery links verified through real browser navigation.
+- Live report QA: 150 checks / 38 captures at 1440/390/320 px; all 44 tables / 12,678 cells and 18 charts / 4,568 vertices per viewport reconciled. Companion/gallery navigation: 11 checks / six captures. Selected actual live screenshots inspected. A new companion headline overflow at 320px was corrected and its failed attempt retained; original report unchanged.
+- Eight read-only route checks from the approved second LAN host match server-local bodies. All 729 prepublication study/registry/report files preserved; service PID `120595`, unit and active-release.txt unchanged. No fresh user VPN-device test claimed.
+- Evidence: `var/market-trader/acceptance/ap8c-publication-20261208/publication-accepted.json` and `qa/ap8c-live-browser-20261208/`. Earlier local acceptance and Git closure remain historical receipts, not rewritten as live proofs.
+- Private JSON links inside immutable report are intentionally unavailable on the HTML-only site; they remain usable in the supplied local ZIP. This is a standalone study in the gallery, not an AP8 extension to the AP2–AP7 selectable-run API.
+- Remaining roadmap decisions: practical end-to-end workbench acceptance, deliberately deferred browser training/job control, and explicit AP8 overall conclusion/next research hypothesis. No automatic new fits, hardware/data expansion or reuse of observed 2025 as untouched test.
+
 ## Authorized Git closure
 
 - Andreas confirmed report understandability in Discord `1579885416729940149`; this is not a profitability claim or acceptance of the entire workbench workflow.

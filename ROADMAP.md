@@ -1,5 +1,7 @@
 # Roadmap: reproduzierbare Trading-Forschung und Backtests
 
+> Historischer Architektur-/Backtestplan. Der aktuelle Lieferstand nach AP1–AP8C, bewusst zurückgestellte Funktionen und neue Freigabegrenzen stehen in [EXPERIMENT_WORKBENCH_ROADMAP.md](EXPERIMENT_WORKBENCH_ROADMAP.md). Ältere Inventur- und Offen-Aussagen unten beschreiben ihren damaligen Stand, nicht automatisch den heutigen Projektstatus.
+
 Stand 2026-11-11 · M4-Strategiewechsel und Pullback-Portierung geprüft
 
 ## 1. Ziel und verbindliche Reihenfolge

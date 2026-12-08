@@ -1,5 +1,7 @@
 # Neural model development roadmap
 
+> Historical planning document. The statement below that both neural models are still to build is superseded: AP3/AP7 implemented the tabular/image models, and AP8C completed the frozen final evaluation. Current delivered/deferred scope is in [EXPERIMENT_WORKBENCH_ROADMAP.md](EXPERIMENT_WORKBENCH_ROADMAP.md) and [AP8C_STATUS.md](AP8C_STATUS.md). Historical FastAI proposals and older dataset links are not new execution approvals.
+
 **Goal.** Train a neural network on tabular market data and a second one on chart images. For each run, be able to see what the model predicted, inspect why the strategy acted, change a specific behavior, and measure what changed against a baseline.
 
 ## Where we are

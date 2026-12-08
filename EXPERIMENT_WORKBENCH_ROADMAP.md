@@ -6,6 +6,14 @@ Andreas' Ziel ist eine reproduzierbare Umgebung zum Trainieren, Variieren und Ve
 
 Dieser Entwurf priorisiert die vorhandenen ROADMAP.md und MODEL_DEVELOPMENT_ROADMAP.md nach der aktuellen Zielklärung. Er ersetzt deren fachliche Verträge nicht und ist noch kein Auftrag, alle Pakete umzusetzen. FastAI ist im bisherigen Modellplan vorgeschlagen; ein konkreter Trainingsstack wird erst nach einem isolierten Kompatibilitäts-/Smoke-Test verbindlich gewählt. Kein Plattform-Neubau und kein Live-Trading in diesem Umfang.
 
+## Current delivery status — 8. Dezember 2026
+
+- AP1–AP7 sind technisch umgesetzt; AP8A/AP8B und die eingefrorene AP8C-Abschlussstudie sind ausgeführt, geprüft und intern als eigenständige Berichte veröffentlicht. AP8C-Code ist mit `5bf1621` auf `origin/main`; Freigaben/Nachweise stehen in [AP8C_STATUS.md](AP8C_STATUS.md).
+- AP8C-Live-Einstieg: `http://10.10.1.136:8086/reports/ap8c-abschluss-20261208.html`. 150 Live-Berichtschecks plus 11 Galerie-/Navigationschecks bei Desktop/390px/320px, vollständiger Daten-/Diagrammabgleich und Abruf vom zweiten LAN-Rechner bestanden. Keine neue Modellrechnung oder Viewer-Neustart für dieses Deployment.
+- Forschungsfazit: In der finalen 2025-Prüfung sind CNN, MLP und SMA bei Basiskosten negativ; kein profitabler Modellvorteil nachgewiesen. Technisch funktionierende Forschung ist kein belegtes Handelssystem. 2025 ist beobachtet, nicht erneut unberührter Finaltest.
+- **Noch offen / bewusst zurückgestellt:** praktische Abnahme des gesamten Ablaufs „Run wählen → Parameter ändern → begrenzt neu trainieren → vergleichen“; Browser-Start/-Abbruch und Jobsteuerung aus AP5 sind ausdrücklich zurückgestellt, nicht bereits geliefert. AP8 als Gesamtforschungsabschnitt braucht noch eine explizite Schlussentscheidung; die Verständlichkeit des AP8C-Berichts ist bestätigt, nicht automatisch jede frühere Studie oder der Gesamtworkflow.
+- **Kein bereits freigegebenes AP9:** Neue Hypothesen, Ziel-/Featureänderungen, größere Modelle, weitere Daten/Instrumente oder Hardware benötigen einen begrenzten separaten Auftrag. Neue Entwicklungsvergleiche dürfen 2025 nicht rückwirkend zum unabhängigen Test erklären. Die älteren ROADMAP.md / MODEL_DEVELOPMENT_ROADMAP.md enthalten historische Planung; diese AP-Statusübersicht und die Abnahmen haben für den tatsächlichen Lieferstand Vorrang.
+
 ## Vorhandene Grundlage
 
 - Offline-Datenverarbeitung und Backtester mit gemeinsamen Ausführungs-/Kostenregeln.
