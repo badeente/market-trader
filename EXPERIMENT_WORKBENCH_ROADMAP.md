@@ -12,6 +12,7 @@ Dieser Entwurf priorisiert die vorhandenen ROADMAP.md und MODEL_DEVELOPMENT_ROAD
 - AP8C-Live-Einstieg: `http://10.10.1.136:8086/reports/ap8c-abschluss-20261208.html`. 150 Live-Berichtschecks plus 11 Galerie-/Navigationschecks bei Desktop/390px/320px, vollständiger Daten-/Diagrammabgleich und Abruf vom zweiten LAN-Rechner bestanden. Keine neue Modellrechnung oder Viewer-Neustart für dieses Deployment.
 - Forschungsfazit: In der finalen 2025-Prüfung sind CNN, MLP und SMA bei Basiskosten negativ; kein profitabler Modellvorteil nachgewiesen. Technisch funktionierende Forschung ist kein belegtes Handelssystem. 2025 ist beobachtet, nicht erneut unberührter Finaltest.
 - **Noch offen / bewusst zurückgestellt:** praktische Abnahme des gesamten Ablaufs „Run wählen → Parameter ändern → begrenzt neu trainieren → vergleichen“; Browser-Start/-Abbruch und Jobsteuerung aus AP5 sind ausdrücklich zurückgestellt, nicht bereits geliefert. AP8 als Gesamtforschungsabschnitt braucht noch eine explizite Schlussentscheidung; die Verständlichkeit des AP8C-Berichts ist bestätigt, nicht automatisch jede frühere Studie oder der Gesamtworkflow.
+- **Aktuelle Zugangsentscheidung – 9. Dezember 2026:** gesamte Website nur über VPN (`10.6.0.0/24`); LAN-HTTP-Zugriffe abgewiesen, tatsächlicher VPN-Zugriff nach Umstellung bestätigt. AP9 wird ohne zusätzliches Web-Login/SSO geplant; Browseraktionsschutz und begrenzte Jobs bleiben Pflicht. Die positiven LAN-Abnahmen vom 8. Dezember sind historische Deployment-Nachweise, keine aktuelle LAN-Freigabe. Details: [REPORT_VIEWER.md](REPORT_VIEWER.md) und [AP9_BROWSER_EXPERIMENT_CONTROL_ROADMAP.md](AP9_BROWSER_EXPERIMENT_CONTROL_ROADMAP.md).
 - **Kein bereits freigegebenes AP9:** Neue Hypothesen, Ziel-/Featureänderungen, größere Modelle, weitere Daten/Instrumente oder Hardware benötigen einen begrenzten separaten Auftrag. Neue Entwicklungsvergleiche dürfen 2025 nicht rückwirkend zum unabhängigen Test erklären. Die älteren ROADMAP.md / MODEL_DEVELOPMENT_ROADMAP.md enthalten historische Planung; diese AP-Statusübersicht und die Abnahmen haben für den tatsächlichen Lieferstand Vorrang.
 
 ## Vorhandene Grundlage
@@ -98,6 +99,16 @@ Ein kleines Bildnetz auf dem vereinbarten Ziel trainieren und als neuen Modellty
 Nach eingefrorener Modell-/Regelauswahl auf unberührten Zeiträumen prüfen; zeitlich rollierende Prüfungen und mehrere Seeds mit begrenztem Budget ergänzen. Ergebnisse nach Sitzung/Marktphase und Kostenannahmen aufschlüsseln. Erst dann Datenumfang, automatische Suchen, weitere Instrumente oder Trainingshardware nach tatsächlichem Engpass ausweiten.
 
 **Abnahme:** Aussagekräftiger Abschlussbericht mit Grenzen und negativer Evidenz; kein Finaltest-Tuning. Ergebnisse sind Forschungsbefunde, keine Profitabilitätsgarantie.
+
+### AP9 — MLP-Experimente im Browser (Planungsentwurf)
+
+Andreas hat am 8. Dezember 2026 nach dem erfolgreichen MLP-Weight-Decay-Bedienungsbeispiel einen konkreten Plan für Parameteränderung und begrenzte Trainingsaufträge über die Website angefragt. **Nur die Planung ist beauftragt; keine Umsetzung, neuen Fits oder Infrastruktur-/Deploymentänderungen daraus ableiten.**
+
+Der Plan steht in [AP9_BROWSER_EXPERIMENT_CONTROL_ROADMAP.md](AP9_BROWSER_EXPERIMENT_CONTROL_ROADMAP.md). Ziel: Referenz wählen → neue Einzelparameter-Variante → Änderungen/Budget bestätigen → geschützter Start/Status/Abbruch → direkter Vergleich auf Handy und Desktop. Bestehende AP5-Konfiguration/Queue/Training wiederverwenden; zunächst MLP, keine automatische CNN-Parametrisierung.
+
+Reihenfolge: AP9.0 Vertrags-/VPN-/Testplanung; AP9.1 VPN-geschützter Lesebereich ohne zusätzliches Web-Login; AP9.2 Formular und verbindliche Vorschau; AP9.3 begrenzte idempotente Jobsteuerung; AP9.4 integrierter Vergleich; AP9.5 technische Abnahme und separat freigegebener Rollout; AP9.6 Andreas' persönliche Workflow-Abnahme. Altdaten/Referenzen und bisheriger Viewer bleiben erhalten. Reale Fitbudgets, Git und Deployment sind eigene Freigabepunkte.
+
+**Abnahme:** Andreas kann eine erlaubte MLP-Variante selbstständig vom Handy aus ändern, starten, verfolgen/abbrechen und gegenüber einer tatsächlich vergleichbaren Referenz auswerten – ohne Terminal und ohne den Agenten als notwendigen Zwischenschritt. CNN-Varianten und weitere Forschungsbedingungen bleiben Folgepakete.
 
 ## Priorisierung
 
