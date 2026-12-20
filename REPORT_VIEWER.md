@@ -1,7 +1,57 @@
 # Internal report viewer
 
-The viewer is a small, read-only LAN/VPN service for generated HTML reports and,
+The viewer is a small, read-only private-network service for generated HTML reports and,
 when explicitly configured, the AP4 experiment workbench.
+
+## Current access policy — 19 December 2026
+
+Andreas explicitly approved direct home-LAN access in addition to VPN
+(Discord `1583901908647809155`). The active viewer permits exactly the configured
+`10.6.0.0/24` VPN and `10.10.1.0/24` home-LAN sources, checked from the real socket
+address before HTTP handling. Other networks and implicit localhost are not added;
+Forwarded headers do not grant access. Every device in the approved LAN subnet
+can therefore read the published viewer without a separate Web login.
+
+The private bind remains `10.10.1.136:8086`. No public bind, router/firewall
+changes, VPN-key changes, new proxy, training or serving-package upgrade.
+The effective override is
+`~/.config/systemd/user/market-trader-reports.service.d/40-private-lan-vpn.conf`;
+it supersedes the retained `30-vpn-only.conf`. Removing the new override and
+reloading/restarting the unit restores the earlier VPN-only configuration.
+Backups, before/after state and readback receipts are private under
+`var/market-trader/acceptance/lan-vpn-20261219/`.
+
+Actual local and second-host LAN reads of the homepage, health, experiment list
+and existing report succeeded with HTTP 200. Published HTML bytes are unchanged;
+foreign Host, mutation methods, non-HTML files and traversal remain rejected.
+The Control service on 8087 is separate: its LAN+VPN source/test update is in
+progress; this viewer change does not constitute a Control rollout or new fit.
+
+## Historical VPN-only policy — 9 December 2026
+
+The following describes the earlier state, superseded by the explicit decision above.
+
+Andreas requested the whole website be VPN-only (Discord `1580144187590836246`).
+The effective user service now permits only `10.6.0.0/24`, enforced from the real
+socket client address before request handling. LAN clients (including the local
+server's LAN address) receive no HTTP content; spoofed Forwarded headers do not
+grant access. VPN success after the change was confirmed by Andreas and recorded
+from `10.6.0.4`. All report/API/health routes share this restriction.
+
+The existing private listener remains `10.10.1.136:8086`; this is an application
+source-network restriction, not a claim that the TCP port is firewalled/invisible
+on the LAN. No router, VPN keys, firewall or proxy was changed. The active override
+is `~/.config/systemd/user/market-trader-reports.service.d/30-vpn-only.conf`;
+the repository unit example is aligned with it. Evidence/backups are private at
+`var/market-trader/acceptance/vpn-only-20261209T085048Z/`.
+
+The chosen AP9 direction uses Andreas-controlled VPN devices as the access gate,
+without an extra Web login/SSO stack. It still requires browser-request protection
+and bounded jobs before mutation routes may be implemented. HTTP is not magically
+end-to-end encrypted when the VPN terminates at the router. LAN-based monitoring
+and earlier positive second-LAN browser probes now intentionally fail; use an
+approved actual VPN path for positive health checks, never reopen the LAN silently.
+
 No desktop, GPU, database, broker connection or training framework is needed in
 the serving runtime. Open the site in a browser on your own computer or phone.
 
@@ -41,12 +91,12 @@ After installing the package:
 market-trader serve-reports --directory /path/to/published-reports
 ```
 
-The loopback default is port 8086. For the approved Hermes LAN deployment:
+The loopback default is port 8086. For the approved Hermes VPN-only deployment:
 
 ```sh
 market-trader serve-reports \
   --directory /home/hermes/workspace/var/market-trader/reports \
-  --bind 10.10.1.136 --port 8086 --allow-network 10.10.1.0/24
+  --bind 10.10.1.136 --port 8086 --allow-network 10.6.0.0/24
 ```
 
 Browser address: `http://10.10.1.136:8086/`.
@@ -68,7 +118,7 @@ Add one or more explicit private registry mappings to enable it:
 market-trader serve-reports \
   --directory /home/hermes/workspace/var/market-trader/reports \
   --bind 10.10.1.136 --port 8086 \
-  --allow-network 10.10.1.0/24 \
+  --allow-network 10.6.0.0/24 \
   --registry ap2=/home/hermes/workspace/var/market-trader/experiments/ap2-acceptance-v2 \
   --registry ap3=/home/hermes/workspace/var/market-trader/experiments/ap3-acceptance-v2
 ```

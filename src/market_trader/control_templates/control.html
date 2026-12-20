@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>Experiment-Control · AP9.1</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='control.css') }}">
+</head>
+<body>
+<main>
+  <header><p class="phase">AP9.1 · Nur lesend</p><h1>Experiment-Control</h1>
+  <p>Kein Training, kein Worker und keine Aufträge. Änderungen und Start bleiben abgeschaltet.</p></header>
+  <section aria-labelledby="selection"><h2 id="selection">Auswahl der Referenz</h2>
+  <p>Nur ausdrücklich freigegebene, integritätsgeprüfte Elternläufe werden angezeigt.</p>
+  {% if not parents %}<p>Keine freigegebene Referenz vorhanden.</p>{% endif %}
+  {% for parent in parents %}<article><h3>{{ parent.label }}</h3><p>{{ parent.public_id }}</p>
+  <p>Historische Referenz, kein neuer Vergleichslauf. Integrität geprüft.</p>
+  <h4>Referenzwerte — spätere Änderungsfelder</h4>
+  <dl>{% for field, value in parent.settings.items() %}<dt>{{ field }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+  <h4>Feste Einstellungen</h4>
+  <dl>{% for field, value in parent.fixed.items() %}<dt>{{ field }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+  </article>{% endfor %}</section>
+  <section aria-labelledby="settings"><h2 id="settings">Einstellungen</h2>
+  <p>Referenzwerte sind fest und können in dieser Phase nicht geändert werden.</p>
+  <p>Training: 2021–2023. Entwicklung und Checkpoint: 2024. Kein neues 2025-Scoring.</p>
+  <p>CPU · float64 · ein Thread. Ein späterer MLP-Auftrag enthält eine Ridge-Kontrolle.</p>
+  <button type="button" disabled>Entwurf erstellen — noch nicht verfügbar</button>
+  <button type="button" disabled>Training starten — abgeschaltet</button></section>
+  <footer>VPN-geschützter Lesebereich. AP9.2–AP9.5 sind nicht freigeschaltet.</footer>
+</main>
+</body>
+</html>

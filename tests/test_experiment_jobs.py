@@ -5,8 +5,106 @@ import os
 import time
 from pathlib import Path
 import stat
+import subprocess
+import sys
+import tempfile
 
 import pytest
+
+
+# Capture before cancellation_observer patches shared module attributes. The
+# outer owner must never pass through worker-command/signal observers.
+_RAW_POPEN = subprocess.Popen
+_RAW_KILLPG = os.killpg
+_ISOLATED_CONTROLLER_NODE = 'MARKET_TRADER_TEST_CONTROLLER_NODE'
+
+
+def _run_bounded_owner(command, *, timeout, env=None):
+    """Reap only our outer process; worker reaping belongs to its controller."""
+    import signal
+    # Files, not PIPEs: a descendant inheriting stdout cannot stall EOF reads.
+    with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
+        owner = _RAW_POPEN(command, cwd=Path(__file__).resolve().parents[1],
+                           env=env, stdin=subprocess.DEVNULL, stdout=stdout,
+                           stderr=stderr, start_new_session=True, close_fds=True)
+        try:
+            owner.wait(timeout=timeout)
+        except BaseException as primary:
+            try:
+                # Popen.wait can reap during Ctrl-C handling before re-raising.
+                # Never signal a PID after ownership has ended through reap.
+                if owner.returncode is None:
+                    try:
+                        _RAW_KILLPG(owner.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass  # Exited but still owned/unreaped.
+                    owner.wait(timeout=3)
+            except BaseException as cleanup:
+                primary.add_note(f'outer owner cleanup also failed: {cleanup!r}')
+            if isinstance(primary, subprocess.TimeoutExpired):
+                stdout.seek(0)
+                stderr.seek(0)
+                primary.output, primary.stderr = stdout.read(), stderr.read()
+            raise
+        stdout.seek(0)
+        stderr.seek(0)
+        return subprocess.CompletedProcess(command, owner.returncode,
+                                           stdout.read(), stderr.read())
+
+
+def test_owner_interrupt_after_native_reap_never_signals(monkeypatch):
+    """Popen.wait may reap while handling Ctrl-C, then re-raise the interrupt."""
+    children, signals = [], []
+    interrupted = KeyboardInterrupt('controlled interrupt before native wait')
+    raw_launch = _RAW_POPEN
+
+    def launch(*args, **kwargs):
+        child = raw_launch(*args, **kwargs)
+        children.append(child)
+        native_wait = child._wait
+        first = True
+
+        def interrupt_once(timeout=None):
+            nonlocal first
+            if first:
+                first = False
+                native_wait(timeout=3)  # Actual owned reap before interrupt propagation.
+                raise interrupted
+            return native_wait(timeout=timeout)
+
+        child._wait = interrupt_once
+        return child
+
+    monkeypatch.setitem(globals(), '_RAW_POPEN', launch)
+    monkeypatch.setitem(globals(), '_RAW_KILLPG', lambda pid, sig: signals.append((pid, sig)))
+    try:
+        with pytest.raises(KeyboardInterrupt) as caught:
+            _run_bounded_owner([sys.executable, '-c', 'pass'], timeout=5)
+        assert caught.value is interrupted
+        assert len(children) == 1 and children[0].returncode == 0
+        with pytest.raises(ChildProcessError):
+            os.waitpid(children[0].pid, os.WNOHANG)
+        assert signals == [], 'must not signal an already reaped outer owner'
+    finally:
+        for child in children:
+            if child.returncode is None:
+                child.kill()
+                child.wait(timeout=3)
+
+
+def _isolated_controller(request):
+    """Execute this exact pytest node once under an independently killable owner."""
+    node = request.node.nodeid
+    guard = os.environ.get(_ISOLATED_CONTROLLER_NODE)
+    if guard is not None:
+        assert guard == node, 'isolated controller recursion/node mismatch'
+        return False
+    env = dict(os.environ, **{_ISOLATED_CONTROLLER_NODE: node})
+    result = _run_bounded_owner([sys.executable, '-W', 'error', '-m', 'pytest',
+                                '-q', '-s', node], timeout=20, env=env)
+    print(result.stdout.decode(errors='replace'), end='')
+    assert result.returncode == 0, (result.stdout + result.stderr).decode(errors='replace')
+    return True
 
 
 def api():
@@ -97,31 +195,498 @@ def test_actual_subprocess_wall_timeout_fails_unfinished_run(tmp_path, monkeypat
     assert read_run(runs, record['run_id'])['status'] == 'failed'
 
 
-def test_actual_running_cancel_and_worker_exclusion(tmp_path):
+@pytest.fixture
+def cancellation_observer(monkeypatch):
+    """Observe real launches/signals; never replace status, wait4 or reaping."""
+    import signal
+    import subprocess
+    import sys
+    jobs = api()
+    launch, killpg = subprocess.Popen, os.killpg
+    observed = {'children': [], 'signals': [], 'worker_code': None, 'worker_args': []}
+
+    def start(command, **kwargs):
+        assert command[:3] == [sys.executable, '-m', 'market_trader.experiment_job_worker']
+        assert kwargs['start_new_session'] is True
+        assert kwargs['close_fds'] is True
+        assert kwargs['pass_fds'] == (int(kwargs['env']['MARKET_TRADER_WORKER_FD']),)
+        observed['command'] = list(command)
+        if observed['worker_code'] is not None:
+            # Trusted test literal only; no production command/config extension.
+            command = [sys.executable, '-c', observed['worker_code'],
+                       *observed['worker_args'], *command[3:]]
+        child = launch(command, **kwargs)
+        observed['children'].append(child)
+        return child
+
+    def deliver(pid, sig):
+        assert len(observed['children']) == 1
+        child = observed['children'][0]
+        assert pid == child.pid and child.returncode is None
+        assert os.getpgid(pid) == pid  # Live owned session, not a persisted PID.
+        killpg(pid, sig)
+        observed['signals'].append(int(sig))  # Record only successful delivery.
+
+    monkeypatch.setattr(jobs.subprocess, 'Popen', start)
+    monkeypatch.setattr(jobs.os, 'killpg', deliver)
+    try:
+        yield observed
+    finally:
+        for child in observed['children']:
+            if child.returncode is None:
+                # Called after controller/fixture ownership has ended. No
+                # competing Popen.poll/wait consumes the controller's wait4.
+                killpg(child.pid, signal.SIGKILL)
+                jobs._wait_owned(child, timeout=3)
+
+
+def _wait_executor(ready, future):
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        value = ready()
+        if value is not None:
+            return value
+        assert not future.done(), 'worker exited before protected executor readiness'
+        time.sleep(0.01)
+    pytest.fail('worker did not reach protected executor within readiness bound')
+
+
+def _cancel_with_controller(queue, job, ready):
     from concurrent.futures import ThreadPoolExecutor
+    jobs = api()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(jobs.work_jobs, queue, total_seconds=6)
+        resource = None
+        try:
+            resource = _wait_executor(ready, future)
+            record = jobs.read_job(queue, job['job_id'])
+            assert record['status'] == 'running' and record['run_id']
+            with pytest.raises(ValueError, match='worker'):
+                jobs.work_jobs(queue)
+            jobs.cancel_job(queue, job['job_id'])
+            return future.result(timeout=6)
+        finally:
+            import sys
+            primary = sys.exception()
+            try:
+                # Request-only cleanup; real controller retains exclusive reap.
+                if not future.done():
+                    jobs.cancel_job(queue, job['job_id'])
+                    future.result(timeout=6)
+            except BaseException as cleanup:
+                if primary is None:
+                    raise
+                primary.add_note(f'controller cleanup also failed: {cleanup!r}')
+            finally:
+                if isinstance(resource, int):
+                    closing_primary = sys.exception()
+                    try:
+                        os.close(resource)
+                    except BaseException as cleanup:
+                        if closing_primary is None:
+                            raise
+                        closing_primary.add_note(f'FIFO close also failed: {cleanup!r}')
+
+
+@pytest.mark.parametrize('failure', ['request', 'wait', 'primary'])
+def test_controller_cleanup_always_closes_fifo_and_preserves_failure(tmp_path, monkeypatch, failure):
+    import concurrent.futures
+    import errno
+    jobs = api()
+    fifo = tmp_path / 'cleanup.fifo'
+    os.mkfifo(fifo)
+    descriptor = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    original = RuntimeError('original failure')
+    cleanup = RuntimeError('cleanup failure')
+
+    class Future:
+        waits = 0
+        def done(self):
+            return False
+        def result(self, timeout):
+            self.waits += 1
+            raise original if failure == 'wait' and self.waits == 1 else cleanup
+
+    class Pool:
+        def __init__(self, **kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+        def submit(self, *args, **kwargs):
+            return Future()
+
+    calls = []
+    def cancel(*args):
+        calls.append(True)
+        if failure == 'request':
+            raise original if len(calls) == 1 else cleanup
+    def read(*args):
+        if failure == 'primary':
+            raise original
+        return {'status': 'running', 'run_id': 'synthetic'}
+    def excluded(*args, **kwargs):
+        raise ValueError('worker excluded')
+    monkeypatch.setattr(concurrent.futures, 'ThreadPoolExecutor', Pool)
+    monkeypatch.setattr(jobs, 'cancel_job', cancel)
+    monkeypatch.setattr(jobs, 'read_job', read)
+    monkeypatch.setattr(jobs, 'work_jobs', excluded)
+    try:
+        with pytest.raises(RuntimeError) as caught:
+            _cancel_with_controller(tmp_path, {'job_id': 'synthetic'}, lambda: descriptor)
+        assert caught.value is original
+        with pytest.raises(OSError) as closed:
+            os.fstat(descriptor)
+        assert closed.value.errno == errno.EBADF
+    finally:
+        try:
+            os.fstat(descriptor)
+        except OSError as error:
+            assert error.errno == errno.EBADF
+        else:
+            os.close(descriptor)
+
+
+def test_bounded_owner_stops_hung_executor_and_guarded_worker(tmp_path):
+    import signal
+    import subprocess
+    import sys
+    jobs = api()
+    queue, runs = tmp_path / 'queue', tmp_path / 'runs'
+    config = payload(tmp_path)
+    os.mkfifo(config['source_csv'])
+    job = jobs.submit_job(queue, runs, config, budget={'wall_seconds': 20})
+    proof = tmp_path / 'owner-ready.json'
+    script = '''
+import json, os, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from market_trader import experiment_jobs as jobs
+queue, runs, proof = map(Path, sys.argv[1:])
+launch = jobs.subprocess.Popen
+children = []
+def start(*args, **kwargs):
+    child = launch(*args, **kwargs)
+    children.append(child)
+    return child
+jobs.subprocess.Popen = start
+def control():
+    import threading
+    try:
+        return jobs.work_jobs(queue, total_seconds=25)
+    finally:
+        # Deterministic owner-thread hang, even if the real controller returns.
+        # No worker polling, signalling or reaping is added by this latch.
+        threading.Event().wait()
+with ThreadPoolExecutor(max_workers=1) as pool:
+    future = pool.submit(control)
+    deadline = time.monotonic() + 3
+    while True:
+        records = list(runs.glob('run-*/run.json'))
+        if records and json.loads(records[0].read_text())['status'] == 'running':
+            break
+        assert time.monotonic() < deadline and not future.done()
+        time.sleep(0.01)
+    proof.write_text(json.dumps({'owner': os.getpid(), 'worker': children[0].pid}))
+    # __exit__ now blocks on a real controller, not an artificial mock/reaper.
+    raise RuntimeError('force executor shutdown while controller is live')
+'''
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run_bounded_owner([sys.executable, '-W', 'error', '-c', script,
+                            str(queue), str(runs), str(proof)], timeout=5)
+    assert time.monotonic() - started < 9  # 5s deadline + 3s owner reap.
+    pids = json.loads(proof.read_text())  # Also proves real guard installed.
+    with pytest.raises(ChildProcessError):
+        os.waitpid(pids['owner'], os.WNOHANG)
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        try:
+            state = Path(f"/proc/{pids['worker']}/stat").read_text().split()[2]
+        except (FileNotFoundError, ProcessLookupError):
+            break
+        if state == 'Z':
+            break
+        time.sleep(0.01)
+    else:
+        pytest.fail('guarded worker survived independently bounded owner')
+    # Only the controller may reap its live worker; parent observes death and
+    # lock release, never calls wait4/waitpid on that grandchild.
+    with jobs._lock(queue, '.worker.lock', nonblocking=True):
+        pass
+    assert jobs.read_job(queue, job['job_id'])['status'] == 'running'
+
+
+def _assert_cancelled_tuple(queue, runs, job, result, observed):
+    import signal
+    jobs = api()
+    record = jobs.read_job(queue, job['job_id'])
+    assert result['processed'] == 1 and result['recovered'] == []
+    assert result['jobs'] == [record]
+    assert record['status'] == 'cancelled' and record['cancel_requested'] is True
+    assert record['started_at'] and record['finished_at']
+    assert record['budget'] == job['budget']
+    assert len(observed['children']) == 1
+    child = observed['children'][0]
+    assert child.returncode is not None and child.child_rusage is not None
+    assert record['termination']['returncode'] == child.returncode
+    assert record['termination']['cpu_limit_exhausted'] is False
+    assert record['error'] == f'worker exited with status {child.returncode}'
+    run = jobs.registry_api.read_run(runs, record['run_id'])
+    assert run['run_id'] == record['run_id']
+    assert run['config_sha256'] == record['config_sha256'] == job['config_sha256']
+    assert run['parent_id'] == record['parent_id'] == job['parent_id']
+    assert (runs / run['run_id'] / 'config.json').read_bytes() == (queue / job['job_id'] / 'config.json').read_bytes()
+    assert run['status'] == 'failed' and run['finished_at']
+    assert not (runs / run['run_id'] / 'artifacts' / 'manifest.json').exists()
+    assert jobs.registry_api.list_runs(runs) == [run]
+    actual = (run['error']['type'], run['error']['message'], child.returncode, tuple(observed['signals']))
+    cooperative = ('JobTerminated', 'controller requested termination', 1, (signal.SIGTERM,))
+    escalation = ('JobInterrupted', 'cancelled', -signal.SIGKILL, (signal.SIGTERM, signal.SIGKILL))
+    # _settle_run preserves an already-failed record even when TERM grace
+    # expires before process exit. Accept only this exact third tuple under
+    # the same cancellation/linkage/CPU/owned-signal/reaping evidence.
+    persisted_escalation = ('JobTerminated', 'controller requested termination',
+                            -signal.SIGKILL, (signal.SIGTERM, signal.SIGKILL))
+    assert actual in (cooperative, escalation, persisted_escalation), actual
+    assert run['error'] == {'type': actual[0], 'message': actual[1]}
+    events = [json.loads(line) for line in (queue / job['job_id'] / 'events.jsonl').read_text().splitlines()]
+    assert [event['event'] for event in events] == ['submitted', 'running', 'run_linked', 'cancel_requested', 'cancelled']
+    assert events[2]['run_id'] == run['run_id']
+    assert result['elapsed_seconds'] < 6
+    _assert_reaped_and_released(queue, child)
+    print(json.dumps({'cancellation_tuple': actual, 'linked_config_verified': True,
+                      'cancelled_job_failed_run': True, 'owned_reap_and_release_verified': True}))
+    return actual
+
+
+def _assert_reaped_and_released(queue, child):
+    jobs = api()
+    assert child.returncode is not None
+    jobs._stop_owned(child)  # Reaped ownership must never signal a reused PID.
+    with pytest.raises(ChildProcessError):
+        os.waitpid(child.pid, os.WNOHANG)  # Already reaped by the owner.
+    assert not Path(f'/proc/{child.pid}').exists()
+    with jobs._lock(queue, '.worker.lock', nonblocking=True):
+        pass
+    assert jobs.work_jobs(queue, total_seconds=2) == {
+        'processed': 0, 'jobs': [], 'recovered': [],
+        'elapsed_seconds': pytest.approx(0, abs=2)}
+
+
+def test_actual_running_cancel_and_worker_exclusion(tmp_path, cancellation_observer, request):
+    if _isolated_controller(request):
+        return
+    import errno
     jobs = api()
     queue, runs = tmp_path / 'queue', tmp_path / 'runs'
     config = payload(tmp_path)
     os.mkfifo(config['source_csv'])
     job = jobs.submit_job(queue, runs, config, budget={'wall_seconds': 4})
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(jobs.work_jobs, queue, total_seconds=6)
-        deadline = time.monotonic() + 3
-        while time.monotonic() < deadline:
-            record = jobs.read_job(queue, job['job_id'])
-            if record['run_id']:
-                break
-            time.sleep(0.02)
-        assert record['run_id']
-        with pytest.raises(ValueError, match='worker'):
-            jobs.work_jobs(queue)
-        jobs.cancel_job(queue, job['job_id'])
-        result = future.result(timeout=6)
-    assert result['jobs'][0]['status'] == 'cancelled'
-    from market_trader.experiment_registry import read_run
-    cancelled_run = read_run(runs, record['run_id'])
-    assert cancelled_run['status'] == 'failed'
-    assert cancelled_run['error']['type'] == 'JobTerminated'
+
+    def fifo_reader_ready():
+        try:
+            # ENXIO until the real pipeline reader opens inside register_run's
+            # protected executor. Keep writer open without bytes through reap:
+            # no EOF, synthetic parsing or fit can race cancellation.
+            return os.open(config['source_csv'], os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as error:
+            if error.errno != errno.ENXIO:
+                raise
+            return None
+
+    result = _cancel_with_controller(queue, job, fifo_reader_ready)
+    _assert_cancelled_tuple(queue, runs, job, result, cancellation_observer)
+    assert cancellation_observer['worker_code'] is None  # Native fixed module.
+
+
+# Both literals use the real worker main, safety handler and durable registry.
+# Only the executor is replaced: no input data is read and no fit is possible.
+_CANCELLATION_WORKER = '''
+import sys, time, signal
+from pathlib import Path
+from market_trader import experiment_registry as registry, experiment_pipeline as pipeline
+from market_trader.experiment_job_worker import main
+ready, caught, mode = Path(sys.argv.pop(1)), Path(sys.argv.pop(1)), sys.argv.pop(1)
+original = registry._transition
+def transition(directory, record, status):
+    if status == 'failed':
+        caught.write_text(record['error']['type'])
+        if mode == 'escalation':
+            # Force unfinished persistence past the UNCHANGED 0.5s grace.
+            time.sleep(2)
+    return original(directory, record, status)
+registry._transition = transition
+def execute(config, output):
+    ready.write_text('protected executor; no data or fit')
+    while True:
+        signal.pause()
+pipeline.execute_experiment = execute
+raise SystemExit(main())
+'''
+
+
+def test_controller_escalation_settles_exact_linked_run(tmp_path, cancellation_observer, request):
+    if _isolated_controller(request):
+        return
+    import signal
+    jobs = api()
+    queue, runs = tmp_path / 'queue', tmp_path / 'runs'
+    ready, caught = tmp_path / 'ready', tmp_path / 'caught'
+    cancellation_observer.update(worker_code=_CANCELLATION_WORKER,
+                                 worker_args=[str(ready), str(caught), 'escalation'])
+    job = jobs.submit_job(queue, runs, payload(tmp_path), budget={'wall_seconds': 4})
+    result = _cancel_with_controller(queue, job, lambda: 'ready' if ready.exists() else None)
+    actual = _assert_cancelled_tuple(queue, runs, job, result, cancellation_observer)
+    assert caught.read_text() == 'JobTerminated'  # Handler ran before KILL.
+    assert actual == ('JobInterrupted', 'cancelled', -signal.SIGKILL,
+                      (signal.SIGTERM, signal.SIGKILL))
+
+
+# This fixture tests settlement preservation, NOT the historical signal sender.
+# Self-deliver a real TERM in the protected executor, finish the real failed
+# transition before readiness, then prevent exit until real controller KILL.
+_PERSISTED_CANCELLATION_WORKER = '''
+import json, os, signal, sys
+from pathlib import Path
+from market_trader import experiment_registry as registry, experiment_pipeline as pipeline
+from market_trader.experiment_job_worker import main
+ready = Path(sys.argv.pop(1))
+original = registry._transition
+def transition(directory, record, status):
+    result = original(directory, record, status)
+    if status == 'failed':
+        assert signal.getsignal(signal.SIGTERM) == signal.SIG_IGN
+        assert record['error'] == {'type': 'JobTerminated', 'message': 'controller requested termination'}
+        proof = ready.with_suffix('.tmp')
+        proof.write_text(json.dumps({'run_id': directory.name, 'worker_pid': os.getpid()}))
+        os.replace(proof, ready)  # Publish only AFTER real durable failure.
+        while True:
+            signal.pause()  # Handler already ignores subsequent controller TERM.
+    return result
+registry._transition = transition
+def execute(config, output):
+    os.kill(os.getpid(), signal.SIGTERM)  # Actual safety handler, protected executor.
+    raise AssertionError('real cooperative handler did not raise')
+pipeline.execute_experiment = execute
+raise SystemExit(main())
+'''
+
+
+def test_controller_preserves_persisted_cooperative_failure_during_escalation(
+        tmp_path, cancellation_observer, request):
+    if _isolated_controller(request):
+        return
+    import hashlib
+    import signal
+    jobs = api()
+    queue, runs = tmp_path / 'queue', tmp_path / 'runs'
+    ready = tmp_path / 'persisted-ready.json'
+    cancellation_observer.update(worker_code=_PERSISTED_CANCELLATION_WORKER,
+                                 worker_args=[str(ready)])
+    job = jobs.submit_job(queue, runs, payload(tmp_path), budget={'wall_seconds': 4})
+    before = {}
+
+    def persisted_ready():
+        if not ready.exists():
+            return None
+        proof = json.loads(ready.read_text())
+        record = jobs.read_job(queue, job['job_id'])
+        assert record['status'] == 'running' and record['cancel_requested'] is False
+        assert record['run_id'] == proof['run_id']
+        assert cancellation_observer['children'][0].pid == proof['worker_pid']
+        assert cancellation_observer['signals'] == []  # No controller signal yet.
+        path = runs / record['run_id'] / 'run.json'
+        run = jobs.registry_api.read_run(runs, record['run_id'])
+        assert run['status'] == 'failed' and run['finished_at']
+        assert run['error'] == {'type': 'JobTerminated', 'message': 'controller requested termination'}
+        before.update(path=path, run=run, raw=path.read_bytes(), identity=path.stat())
+        return proof
+
+    result = _cancel_with_controller(queue, job, persisted_ready)
+    path, old = before['path'], before['identity']
+    after = path.stat()
+    assert (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) == (
+        old.st_dev, old.st_ino, old.st_size, old.st_mtime_ns)
+    assert path.read_bytes() == before['raw']
+    assert jobs.registry_api.read_run(runs, before['run']['run_id']) == before['run']
+    digest = hashlib.sha256(before['raw']).hexdigest()
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    print(json.dumps({'settlement_preservation_not_historical_signal_sender': True,
+                      'run_id': before['run']['run_id'], 'run_sha256_before': digest,
+                      'run_sha256_after': hashlib.sha256(path.read_bytes()).hexdigest(),
+                      'record_identity_before': [old.st_dev, old.st_ino, old.st_size, old.st_mtime_ns],
+                      'record_identity_after': [after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns],
+                      'controller_signals': cancellation_observer['signals']}))
+    actual = _assert_cancelled_tuple(queue, runs, job, result, cancellation_observer)
+    assert actual == ('JobTerminated', 'controller requested termination', -signal.SIGKILL,
+                      (signal.SIGTERM, signal.SIGKILL))
+
+
+def test_cooperative_worker_persists_exact_termination(tmp_path, cancellation_observer):
+    import signal
+    import subprocess
+    import sys
+    jobs = api()
+    queue, runs = tmp_path / 'queue', tmp_path / 'runs'
+    ready, caught = tmp_path / 'ready', tmp_path / 'caught'
+    cancellation_observer.update(worker_code=_CANCELLATION_WORKER,
+                                 worker_args=[str(ready), str(caught), 'cooperative'])
+    job = jobs.submit_job(queue, runs, payload(tmp_path), budget={'wall_seconds': 4})
+    start = time.monotonic()
+    # Worker-only persistence fixture: bounded external owner, not a modified
+    # production controller grace. Allow real registry fsync to finish before
+    # invoking real stale-controller recovery below.
+    with jobs._lock(queue, '.worker.lock', nonblocking=True) as worker_fd:
+        with jobs._lock(queue):
+            jobs._transition(queue, job, 'running')
+        env = dict(os.environ, MARKET_TRADER_WORKER_FD=str(worker_fd),
+                   MARKET_TRADER_WORKER_PARENT=str(os.getpid()))
+        child = jobs.subprocess.Popen([sys.executable, '-m', 'market_trader.experiment_job_worker',
+            '--queue', str(queue), '--job-id', job['job_id']], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
+            close_fds=True, pass_fds=(worker_fd,), env=env)
+        try:
+            deadline = time.monotonic() + 3
+            while not ready.exists() and time.monotonic() < deadline:
+                assert child.returncode is None
+                time.sleep(0.01)
+            assert ready.exists()
+            with pytest.raises(ValueError, match='worker'):
+                jobs.work_jobs(queue)
+            record = jobs.cancel_job(queue, job['job_id'])
+            os.killpg(child.pid, signal.SIGTERM)
+            assert jobs._wait_owned(child, timeout=6) == 1
+        finally:
+            if child.returncode is None:
+                os.killpg(child.pid, signal.SIGKILL)
+                jobs._wait_owned(child, timeout=3)
+    run = jobs.registry_api.read_run(runs, record['run_id'])
+    assert run['run_id'] == record['run_id']
+    assert run['config_sha256'] == record['config_sha256'] == job['config_sha256']
+    assert run['parent_id'] == record['parent_id'] == job['parent_id']
+    assert (runs / run['run_id'] / 'config.json').read_bytes() == (queue / job['job_id'] / 'config.json').read_bytes()
+    assert run['status'] == 'failed' and run['finished_at']
+    assert run['error'] == {'type': 'JobTerminated', 'message': 'controller requested termination'}
+    assert caught.read_text() == 'JobTerminated'
+    assert cancellation_observer['signals'] == [signal.SIGTERM]
+    assert getattr(child, 'child_rusage', None) is not None
+    assert jobs._termination_evidence(child, job['budget'])['cpu_limit_exhausted'] is False
+    # There was deliberately no live production controller in this fixture.
+    # Real recovery must retain the worker's persisted error, not manufacture
+    # a cancelled controller outcome or overwrite it with JobInterrupted.
+    assert jobs.read_job(queue, job['job_id'])['cancel_requested'] is True
+    recovered = jobs.work_jobs(queue, total_seconds=2)
+    assert recovered['processed'] == 0 and recovered['jobs'] == []
+    assert [r['status'] for r in recovered['recovered']] == ['interrupted']
+    assert jobs.registry_api.read_run(runs, record['run_id']) == run
+    _assert_reaped_and_released(queue, child)
+    assert time.monotonic() - start < 12
+    print(json.dumps({'cooperative_error': run['error'], 'worker_exit': child.returncode,
+                      'signals': cancellation_observer['signals'], 'linked_config_verified': True,
+                      'failed_run_preserved_by_real_recovery': True,
+                      'owned_reap_and_release_verified': True}))
 
 
 def test_queued_cancel_does_not_create_registry(tmp_path):

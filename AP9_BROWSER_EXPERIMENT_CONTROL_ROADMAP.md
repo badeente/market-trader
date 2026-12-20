@@ -2,6 +2,8 @@
 
 **Status:** Planungsentwurf, 8. Dezember 2026. Andreas hat die Erstellung dieses Plans in Discord `1579912987966312469` angefragt, nicht dessen Umsetzung freigegeben. Keine neue Trainings-, Infrastruktur-, Git- oder Deployment-Freigabe entsteht durch dieses Dokument.
 
+**Fortschreibung — 11. Dezember 2026:** Andreas hat anschließend ausdrücklich AP9.0 beauftragt (`1580873825766215683`). Dieser Vertrags-/Testvorbereitungsschritt ist lokal abgeschlossen: [AP9_CONTROL_CONTRACT.md](AP9_CONTROL_CONTRACT.md), maschinenlesbare Matrix `specs/ap9_control_acceptance.json`, ausführbare Prerequisite-/HTTP-Vertragstests und [AP9_STATUS.md](AP9_STATUS.md). 92 fokussierte Tests bestanden, 16 zukünftige HTTP-Fälle ausdrücklich übersprungen; unabhängiges Vertragsreview ohne Blocker. Das ist keine Implementierung/Freigabe von AP9.1, kein neuer Dienst, kein Training oder Deployment und kein Git-Abschluss. Der obige Planungsstatus beschreibt den ursprünglichen Auftrag vom 8. Dezember.
+
 ## 1. Ziel und Abnahme aus Nutzersicht
 
 ### Verbindliche Vereinfachung — 9. Dezember 2026
@@ -128,17 +130,36 @@ Vorschlag für die erste Abnahme, noch keine Ausführungsfreigabe:
 
 ### AP9.0 – Vertrag, Zugang und Testfälle festlegen
 
+**Lokal abgeschlossen am 11. Dezember 2026.** Vertrag, geprüfte Eltern-/VPN-/UID-Grenzen, Queueadapter-Gates und Rollbackziel sind festgelegt; vorhandene Queue-/Variantentests und neue synthetische Prerequisite-Tests bestanden. Vorbereitete HTTP-Fälle bleiben bis AP9.1 sichtbar übersprungen, reale Socket-/VPN-/Browserabnahme folgt erst am neuen Dienst. Details und verpflichtende Review-Folgepunkte: [AP9_STATUS.md](AP9_STATUS.md).
+
 Lieferung: den bestehenden VPN-only-Zugangsweg als schmalen Vertrag für alle neuen Dienste festlegen; API-/Entwurfs-/Idempotenzvertrag, Dateirechte-/Dienstgrenzen, Parameterliste, Quoten und explizite MLP-Elternfreigabe definieren. Keine Pflicht zu zusätzlichem Login/SSO/TLS-Infrastrukturaufbau. Framework erst anhand dieses Vertrags auswählen. Geprüfte frühere Runs dürfen als Test-/Lesedaten dienen; keine neuen Fits.
 
 **Abnahme:** VPN-/Browser-/Workergrenzen sind nachvollziehbar festgehalten; ausführbare Testfälle und Rollbackziel sind festgelegt. Ohne verifizierten VPN-only-Zugang und sichere Übergabe an den begrenzten Worker kein echter Submit-Endpunkt.
 
 ### AP9.1 – Geschützter Control-Bereich, noch ohne Training
 
+**Abgenommen am 13. Dezember 2026.** Lokale Vollsuiten, unabhängige Reviews,
+isolierte Paket-/Browserprüfung und tatsächliche LAN-Ablehnung bestanden.
+Echter VPN-Client erhielt die neue Seite und CSS vollständig mit HTTP 200;
+Andreas bestätigt den Aufruf (`1581650359925997660`). Temporärer QA-Zugang danach
+sauber beendet, bisheriger Viewer unverändert. Kein permanenter Rollout,
+kein Git-Abschluss und keine Freigabe für AP9.2 oder Training.
+Gebundene Nachweise und Grenzen: [AP9_STATUS.md](AP9_STATUS.md).
+
 Lieferung: VPN-only-Zugang auch für den künftigen Control-Bereich, begrenzte MLP-Referenzauswahl und Entwurfsanzeige. Kein Web-Login/Logout oder Benutzerverwaltungsprojekt. Bestehender Viewer bleibt lesend. Synthetische/Read-only-Flows, keine echten Aufträge.
 
 **Abnahme:** Ein echter VPN-Client kann lesen; LAN- und andere nicht freigegebene Clients können weder lesen noch schreiben. Gefälschte Forwarded-Header umgehen die Sperre nicht. Direkter Backendzugriff, falsche Hosts/Origins, CSRF-/Formular-Manipulationen und übergroße Requests werden geprüft. Keine Veröffentlichung privater Artefakte.
 
 ### AP9.2 – Variantenformular und verbindliche Vorschau
+
+**Abgenommen am 20. Dezember 2026.** Formular und unveränderliche Vorschau
+implementiert, technische Gates einschließlich LAN+VPN-Fortschreibung bestanden.
+Echte Entwurfserstellung über VPN und erneutes Lesen der gespeicherten Vorschau
+beobachtet; Andreas bestätigt Anzeige und die angefragte Neuladeprüfung
+(`1584218448244908186`). Genau eine Änderung `weight_decay 0.0001 → 0.001`,
+Budget unverändert; kein Training. Temporärer Zugang sauber beendet,
+kein dauerhafter Rollout/Git-Abschluss und keine Freigabe für AP9.3.
+Details und genaue Beobachtungsgrenzen: [AP9_STATUS.md](AP9_STATUS.md).
 
 Lieferung: Werte übernehmen, erklärtes Einzelparameterformular, Name/Hypothese, Referenzwert, kategorisierter Diff und Budgetübersicht. Kein Mutieren von Eltern; Vorschau erzeugt keinen Trainingsjob.
 

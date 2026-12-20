@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>Experiment-Control · AP9.2 Entwürfe</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='control.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='drafts.css') }}">
+  <script src="/control/static/drafts.js" defer></script>
+</head>
+<body><main>
+<header><p class="phase">AP9.2 · Entwurf und Vorschau</p><h1>Eine Variante vorbereiten</h1>
+<p>Kein Training, kein Worker und keine Aufträge. Jeder Entwurf ist eine neue unveränderliche Revision.</p>
+<p>Historische Referenz, kein frischer A/B-Vergleich. Software-/Runtimeabweichungen bleiben sichtbar; kein Gewinner-Ranking.</p></header>
+<section aria-labelledby="selection"><h2 id="selection">Freigegebene Referenz</h2>
+{% if not parents %}<p>Keine freigegebene Referenz vorhanden.</p>{% endif %}
+{% for parent in parents %}<article><h3>{{ parent.label }}</h3><p>{{ parent.public_id }} · Integrität geprüft</p>
+<h4>Referenzwerte</h4><dl>{% for field, value in parent.settings.items() %}<dt>{{ field }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+<h4>Feste Einstellungen</h4><dl>{% for field, value in parent.fixed.items() %}<dt>{{ field }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+</article>{% endfor %}</section>
+<section aria-labelledby="settings"><h2 id="settings">Genau eine Änderung</h2>
+<noscript><p>JavaScript ist für die geschützte JSON-Übertragung erforderlich. Ohne JavaScript wird kein Entwurf erstellt.</p></noscript>
+<form id="draft-form">
+<label for="draft-parent">Referenz</label><select id="draft-parent" required>{% for parent in parents %}<option value="{{ parent.public_id }}">{{ parent.label }}</option>{% endfor %}</select>
+<label for="draft-name">Name (1–100 Zeichen)</label><input id="draft-name" type="text" maxlength="100" required>
+<label for="draft-hypothesis">Hypothese (1–500 Zeichen, ein Absatz)</label><textarea id="draft-hypothesis" rows="4" maxlength="500" required></textarea>
+<label for="change-field">Ein wissenschaftlicher Parameter</label><select id="change-field" required>
+<option value="model.learning_rate">Lernrate</option><option value="model.weight_decay">Weight Decay</option>
+<option value="model.max_epochs">Maximale Epochen</option><option value="model.batch_size">Batchgröße</option>
+<option value="model.layers">MLP-Schichten</option></select>
+<p>Aktueller Referenzwert: <output id="reference-value" for="draft-parent change-field">–</output></p>
+<label for="change-value">Neuer Wert</label><input id="change-value" type="text" required aria-describedby="value-help parameter-help">
+<p id="value-help">Zulässige Auswahl wird geladen. Dezimalkommas werden eindeutig normalisiert.</p>
+<details id="parameter-help"><summary>Was bedeuten die Parameter?</summary>
+<dl>
+<dt>Lernrate</dt><dd>Schrittweite der Gewichtsanpassung beim Training. Größer ist nicht automatisch besser.</dd>
+<dt>Weight Decay</dt><dd>Regularisierung der Modellgewichte. Stärkere Regularisierung kann große Gewichte begrenzen, aber auch Unteranpassung verstärken.</dd>
+<dt>Maximale Epochen</dt><dd>Obergrenze vollständiger Trainingsdurchläufe. Early Stopping kann das Training früher beenden.</dd>
+<dt>Batchgröße</dt><dd>Trainingsbeispiele pro Optimierungsschritt. Die Datenmenge selbst wird dadurch nicht vergrößert.</dd>
+<dt>MLP-Schichten</dt><dd>Neuronen je Schicht. Vier Eingänge und ein Ausgang bleiben fest; die Auswahl ändert nur die versteckten Schichten.</dd>
+</dl></details>
+<button id="draft-submit" type="submit" disabled>Entwurf erstellen · kein Training</button>
+</form>
+<p id="draft-status" role="status" aria-live="polite">Formular wird geladen.</p>
+<a id="preview-link" hidden>Gespeicherte Vorschau öffnen (auch nach Neuladen)</a>
+</section>
+<section aria-labelledby="budget"><h2 id="budget">Festes späteres Budget — jetzt kein Fit</h2>
+<p>Wall 300 s · CPU 180 s · Adressraum 4096 MiB (keine RAM-Reservierung) · maximal 20 Epochen.</p>
+<p>Ein späterer MLP-Auftrag berechnet zusätzlich eine separate Ridge-Kontrolle. CPU · float64 · ein Thread.</p>
+<p>Training: 2021–2023. Entwicklung und Checkpoint: 2024. Kein neues 2025-Scoring.</p>
+<p>Entwürfe gelten 15 Minuten, maximal 20 gleichzeitig; 30 Mutationsanfragen pro Minute insgesamt. Ablauf oder Kontextänderung erfordert einen neuen Entwurf.</p>
+<button type="button" disabled>Training starten — abgeschaltet</button></section>
+<footer>VPN-geschützter Entwurfsbereich. AP9.3+ bleiben abgeschaltet.</footer>
+</main></body></html>

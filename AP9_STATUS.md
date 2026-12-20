@@ -1,0 +1,296 @@
+# AP9 — aktueller Lieferstand
+
+## AP9.2 — abgeschlossen und persönlich abgenommen — 20. Dezember 2026
+
+- Technische Abnahme einschließlich neuer LAN+VPN-Regel bestanden: Core 2583
+  bestanden / 51 Skips; Control 3025 bestanden / 26 Skips, keine Fehler,
+  erforderliche Control-Module ohne Skips. Unabhängige Reviews, frisches
+  Offlinepaket und Desktop-/Mobilbrowserprüfung an akzeptierte Bytes gebunden.
+- Tatsächliche LAN-Leseprüfung sowie echter VPN-Zugriff von `10.6.0.2`
+  erfolgreich. Testentwurf über Browser mit HTTP 201 erstellt; gespeicherte
+  Vorschau anschließend vom VPN-Client mit HTTP 200 gelesen.
+- Öffentliche Vorschau nachgeprüft: genau `model.weight_decay`,
+  `0.0001` → `0.001`, Budget unverändert. Andreas bestätigt Darstellung sowie
+  die ausdrücklich angefragte Vorschau-/Neuladeprüfung (`1584218448244908186`).
+  Abgrenzung: ein VPN-Vorschau-GET protokolliert; persönliche Reloadbestätigung
+  stammt aus Nutzerfeedback, nicht aus behaupteten zwei Netzwerkaufrufen.
+- Temporären Zugang nach Bestätigung sauber beendet: 8087 geschlossen,
+  keine Channels/Maps/Dispatcher-Worker/wartenden Requests, keine Fehler;
+  Referenzen und 157 akzeptierte Eingaben unverändert. Viewer 8086 bleibt mit
+  Heimnetz+VPN-Freigabe aktiv. Browserwechsel half beim Zugriff; exakte Ursache
+  im zuvor verwendeten Browser ist nicht bewiesen. VPN/MTU nicht verändert.
+- Kein Training, dauerhafter Control-Rollout oder Commit/Push. AP9.3
+  (begrenzter Start/Status/Abbruch) ist nächster Planpunkt, noch nicht freigegeben.
+- Gebundener Abschluss: `acceptance/lan-vpn-20261219/final-20261219T175553Z/ap92-final-acceptance.json`.
+
+Nachfolgende datierte Abschnitte halten den früheren Verlauf fest; ihre damaligen
+offenen Punkte und Betriebszustände ersetzen diesen aktuellen Abschluss nicht.
+
+## Zugangsänderung — Heimnetz plus VPN — 19. Dezember 2026
+
+- Andreas erlaubt zusätzlich direkten Heimnetzzugriff (`1583901908647809155`):
+  nur `10.10.1.0/24` und `10.6.0.0/24`, kein öffentlicher Zugriff oder implizites
+  localhost. Das ersetzt die frühere ausschließlich auf VPN beschränkte Entscheidung.
+- Viewer 8086 bereits umgestellt, nach Backup des alten Zustands über das neue
+  Drop-in `40-private-lan-vpn.conf`. Tatsächliche lokale und zweite LAN-Quelle
+  erhalten Seite/Health/Experimentliste/Bericht mit HTTP 200; Berichtsbytes
+  unverändert, fremder Host/POST/private Dateien/Traversal bleiben abgewiesen.
+  Der erste kurze API-Abruf nach Neustart lief ins Clienttimeout; späterer Abruf
+  erfolgreich, Diagnose und fehlgeschlagener Versuch nicht als grün umgedeutet.
+- Control 8087: eng begrenzte Code-/Testanpassung implementiert, 457 fokussierte
+  Tests ohne Skips bestanden; Quell-/Logidentitäten geprüft. Frisches Offlinepaket
+  mit 70 bytegleichen Anwendungsdateien und Chromium-Prüfung bei 1440/390/320
+  bestanden; vom Hauptagenten nachgeprüft, kein echter Netzbeleg daraus abgeleitet.
+  Review v1 fand keine Sicherheits-/Produktlogikfehler, blieb jedoch wegen fehlender
+  exakter Altvertragsbytes auf FAIL. Akzeptierte Altfassung aus gespeicherter
+  Historie rekonstruiert und vollständig auf den bekannten SHA256 abgeglichen;
+  unabhängige Nachprüfung v2 bestanden, Blocker geschlossen; V1 bleibt unverändert
+  erhalten. V2 readback-/hashverifiziert, alle 23 Reviewbindungen und 157 Eingaben
+  unverändert. Frische Vollsuiten seriell als `proc_bdf28d471c50` mit Exit 0
+  abgeschlossen: Core 2583 bestanden / 51 Skips; Control 3025 bestanden / 26 Skips,
+  keine Fehler. Alle sieben erforderlichen Control-Module vorhanden und ohne Skips.
+  Vollständige XML-/Log-/Runner-/Reviewbindungen und aktuelle Source-/Paketbytes
+  nachgeprüft. Lokale technische Abnahme der neuen Policy bestanden.
+  Reale neue Control-LAN-Leseprüfung am 19. Dezember aus lokaler Quelle und vom
+  zweiten LAN-Host bestanden: Formular/Health/Eltern/JS vollständig HTTP 200,
+  fremder Host HTTP 400. Im Testfenster 20:12–20:42 UTC wurden ausschließlich
+  diese Agentenproben beobachtet, kein persönlicher Formularaufruf oder POST.
+  Persönlicher Formular-/Vorschaudurchlauf bleibt offen. Fenster nach 30 Minuten
+  automatisch fehlerfrei beendet, alle Channels/Maps/Worker/Requests null;
+  Referenzen und Inputs unverändert. Port 8087 geschlossen;
+  Viewer 8086 weiterhin mit freigegebener LAN+VPN-Konfiguration aktiv.
+  Abschluss der lokalen Gates: `final-20261219T175553Z/local-acceptance.json`.
+  Reales Fenster: `final-20261219T175553Z/network-qa-20261219T201227Z/network-window-result.json`.
+  Vorige Source-/Paket-/Suitenbelege bleiben historische Belege der alten Policy,
+  ersetzen keine Prüfung oder Installation des geänderten Control-Codes.
+- Kein Training, dauerhafter Control-Rollout, Router-/Firewallumbau oder Git-Abschluss.
+- Neue Nachweise: `acceptance/lan-vpn-20261219/`.
+
+## AP9.2 — lokal technisch abgenommen — 15. Dezember 2026
+
+- Variantenformular, unveränderliche Vorschau und privater Entwurfszustand
+  implementiert; unabhängige Code-/Runnerreviews ohne offene Befunde.
+- Beide frischen Vollsuiten bestanden: Core 2582 bestanden / 47 Skips,
+  Control 2905 bestanden / 26 Skips, keine Fehler, unveränderte Eingaben.
+  Erforderliche Control-Module tatsächlich ausgeführt, dort keine Skips.
+- Paket mit 70 bytegleichen Anwendungsdateien und bestehende Browserbelege
+  bei Desktop/390/320 Pixeln erneut gebunden. Keine Behauptung neuer VPN-QA
+  aufgrund der ausdrücklich simulierten privaten Browserbrücke.
+- Persönlicher Formular-/Vorschaudurchlauf über echten VPN-Zugang noch offen.
+  Alle bisherigen QA-Fenster beendet, zuletzt am 19. Dezember um 17:35 UTC.
+  Port 8087 geschlossen, Ressourcen vollständig bereinigt, Viewer/Referenzen/
+  Inputs unverändert. Kein automatisches Verlängern oder Wiederöffnen.
+- Diagnose des letzten Fensters: echte Socket-Peers `10.10.1.126` und
+  `10.10.1.128` beobachtet, keine zugelassenen HTTP-Aufrufe. Die LAN-Quellen
+  liegen außerhalb der unveränderten VPN-only-Zulassung `10.6.0.0/24`;
+  Verbindungsabweisung ist damit erwartet. Andreas bestätigt WLAN-Nutzung.
+  Ob der Client-VPN ausgeschaltet ist oder direktes LAN-Routing greift,
+  wird daraus nicht abgeleitet. Entscheidung VPN-only oder LAN+VPN angefragt;
+  bisher keine Freigabe zur Policyänderung und keine Policyänderung erfolgt.
+  Nachweis: `vpn-qa-20261219T170452Z/vpn-window-result.json` und
+  `source-policy-diagnosis.json`; frühere Fensterbelege bleiben erhalten.
+- Kein Training, Workerstart, permanentes Deployment, Git-Abschluss oder AP9.3.
+
+- Aktuelle Evidenz: `acceptance/ap92-20261213T152853Z/ap92-full-attempt3-20261215T165154Z/`.
+  Details und erhaltene Fehlversuche: [AP9_DRAFT_PREVIEW.md](AP9_DRAFT_PREVIEW.md).
+
+## AP9.1 — technisch und über echten VPN-Zugang abgenommen — 13. Dezember 2026
+
+- Testreparatur und LOGIC-03-Korrektur unabhängig geprüft, keine offenen Codeblocker.
+- Frische vollständige Core-Suite: **2582bestanden,44übersprungen**; vollständige
+  Control-Suite: **2795bestanden,26übersprungen**. Beide Exit0, keine Fehler,
+  identische eingefrorene Quell-/Test-/Template-/Lockinventare. Die Skips betreffen
+  optionale Trainings-/Control-Abhängigkeiten; die327Control-Fokustests liefen
+  ausdrücklich ohne Skips. Keine neuen Forschungsläufe oder Rohdatenänderungen.
+- R4-Anwendungswheel samt65Dateien unverändert und neu gegen den aktuellen Stand
+  gebunden; echte Offlineinstallation der fehlenden Metadaten nur im getrennten
+  Control-Testenvironment. Paket-/Browserbelege und deren Grenzen bleiben erhalten.
+- Das erste 30-minütige QA-Fenster endete ohne zugelassenen Client-Aufruf.
+  Das zweite Fenster wurde mit Andreas abgestimmt (`1581647193423487129`),
+  unveränderte Quell-/Review-/Paketbindungen vor Öffnung erneut geprüft.
+  Echte Socketzulassung ausschließlich für `10.6.0.0/24`, kein Identitätssimulator.
+- Am 13. Dezember ab 12:33 UTC lieferte der neue Control-Bereich Seite und CSS
+  vollständig mit HTTP 200 an den tatsächlichen VPN-Peer `10.6.0.2` aus.
+  Andreas bestätigt den erfolgreichen Seitenaufruf (`1581650359925997660`).
+  Damit ist der zuvor offene positive VPN-Lesetest bestanden; keine Aussage
+  über einen bereits verfügbaren Trainings-/Variantenworkflow.
+- Den temporären QA-Listener nach dieser Bestätigung vorzeitig sauber beendet;
+  Port 8087 ist nachweislich geschlossen. Keine verbleibenden Channels,
+  Socket-Map-Einträge, Dispatcher-Worker oder wartenden Requests, keine Fehler.
+  Keine dauerhafte Unit oder Trainings-/Queue-/DB-Aktivierung.
+- Tatsächlicher zweiter LAN-Host `10.10.1.20` und lokale LAN-Quelle wurden für
+  Seite/Health/Eltern/Jobs abgewiesen, auch mit gefälschtem VPN-Header.
+- AP9.1-Abschlussnachweis: `vpn-window2-20261213T122207Z/vpn-window-result.json`;
+  enthält Bindungen an lokale Gates, echte VPN-Responses, Nutzerbestätigung und
+  die überprüfte Bereinigung. Der erste erfolglose Teilnahmeversuch bleibt erhalten.
+- AP9.2 Variantenformular und verbindliche Vorschau ist anschließend ausdrücklich
+  beauftragt (`1581694199793975327`) und in Umsetzung; noch nicht abgenommen.
+  Umfang und offene Gates: [AP9_DRAFT_PREVIEW.md](AP9_DRAFT_PREVIEW.md).
+  Der gesamte AP9-Workflow ist nicht fertig.
+- Live-Viewer `:8086` unverändert; kein Commit/Push, kein permanentes Deployment,
+  keine AP9.3-/Trainings-/GPU-Freigabe.
+
+Aktuelle gebundene Evidenz: `acceptance/ap91-20261211T124623Z/final-r5-20261213T084123Z/`.
+Die folgenden Abschnitte halten den früheren Verlauf und fehlgeschlagene Versuche
+fest; ihr damaliger Lauf-/Blockerstatus ersetzt diesen aktuellen Stand nicht.
+
+## AP9.1 freigegeben und in Arbeit — 11. Dezember 2026
+
+Andreas hat AP9.1 ausdrücklich beauftragt (`1580928491665367222`). Der getrennte
+lesende Control-Bereich und vorgezogene Socket-Guard sind lokal implementiert;
+**die vollständige Phase ist noch nicht abgenommen**. Details/Bediengrenzen:
+[AP9_CONTROL_READONLY.md](AP9_CONTROL_READONLY.md).
+
+- Separate gehashte Flask-/Flask-WTF-/Waitress-Umgebung, ohne Torch/NumPy;
+  bisheriger Viewer und dessen VPN-only-Regel unverändert.
+- Erste unabhängige Sicherheitsprüfung fand drei Blocker; diese wurden mit
+  Regressionstests korrigiert. Das danach gefundene Admission-/Shutdown-Rennen
+  LOGIC-02 ist inzwischen korrigiert und im dritten Review als behoben bestätigt.
+- **LOGIC-03 behoben — 12. Dezember 2026:** Die zusätzliche Korrekturrunde war
+  ausdrücklich bestätigt (`1581403531406090301`). Deterministischer RED-Test
+  reproduzierte den verwaisten Queueeintrag nach Shutdown. Ein separater kurzer
+  Task-Gate synchronisiert nun Schlusszustand und tatsächliches Dispatcherenqueue;
+  nach Shutdown werden späte Aufgaben verworfen. Beide Reihenfolgen sind getestet.
+- Unabhängiges Exact-Byte-Review der korrigierten Version: **PASS, keine offenen
+  Sicherheits-/Logikblocker**,23Hashbindungen verifiziert. Auch die bestehende
+  Service-Requeue-Interleaving-Probe endete ohne Queue/Threads/Channels/Requests.
+- Aktuelle fokussierte Prüfung: **254 Tests bestanden, keine Skips**, mit
+  Warnungen als Fehlern. Frisches R4-Wheel separat offline/hashgeprüft installiert;
+  alle65Anwendungsdateien identisch, ohne Torch/NumPy/pytest. Neuer Browserlauf bei
+  1440/390/320Pixeln prüfte je29Referenzwerte, gültigen CSRF bis phase_disabled und
+  Screenshots von Seitenanfang/-ende. Private Loopbackbrücke beendet; keine echte
+  VPN-Probe daraus ableiten. R3 bleibt Vorversionsnachweis vor LOGIC-03-Behebung.
+- Der erste Vollsuitenlauf wurde vor weiteren Quelländerungen kontrolliert beendet;
+  Logs unter `interrupted-full-attempt1/`, kein akzeptierter Gesamtsuitenbeleg.
+  Der frische Core-Lauf ist nach999,17s vollständig beendet: **2573bestanden,
+  44übersprungen,1Fehler**, keine Quelländerung während des Laufs. Fehler im
+  unveränderten Bestandstest `test_actual_running_cancel_and_worker_exclusion`:
+  Jobstatus cancelled und Runstatus failed stimmen; gespeicherte Fehlerkennung
+  JobInterrupted bei Prozessstatus -9 statt erwarteter JobTerminated. Queue-,
+  Worker-, Registrycode und Test sind bytegleich mit HEAD. Die unabhängige Diagnose
+  ist abgeschlossen: der vorhandene TERM→KILL-Pfad darf bei ausbleibender rechtzeitiger
+  Fehlerpersistenz korrekt JobInterrupted/cancelled speichern. Kontrollierte Probe
+  reproduziert dies auch nach bereits erkanntem JobTerminated; die genaue historische
+  Verzögerungsursache ist nicht bewiesen. Kein belegter AP9.1-Produktfehler.
+  Erforderlich ist eine gesondert bestätigte Reparatur nur des Bestandstests mit
+  strikt nachgewiesenem kooperativem und eskaliertem Abbruchpfad. Andreas hat diese
+  reine Testreparatur ausdrücklich bestätigt (`1581591248878313604`). Sie ist nur
+  in `tests/test_experiment_jobs.py` umgesetzt: native FIFO-Readerbereitschaft,
+  strenge signal-/exit-/linkageabhängige Tupel, separate deterministische Tests
+  für kooperative Persistenz und eskalierte Run-Zuordnung. Core-Modul67bestanden.
+  Die Control-Testumgebung hatte vorher keine market-trader-Distribution registriert;
+  nach echter Offlineinstallation des bereits geprüften R4-Wheels sind dort
+  **321fokussierte Tests ohne Skips unter -W error bestanden**. Kein erfundenes
+  dist-info, kein Produktcode-/Limitwechsel. Das unabhängige Testreview bestätigt
+  die strengen Abbruchassertionen, fand aber zwei Hilfscode-Blocker: der FIFO-FD
+  kann bei Cleanup-Ausnahme offenbleiben, und ThreadPoolExecutor.__exit__ kann
+  trotz Futuretimeout unbegrenzt warten. Beide Hilfscodefehler sind korrigiert:
+  unbedingtes FD-finally, unabhängig begrenzter Testowner und Fehlerpfadregressionen.
+  Der anschließende Core-Modullauf zeigte noch das bisher nicht abgedeckte gültige
+  Tupel aus gespeichertem JobTerminated plus späterem SIGKILL. `_settle_run` erhält
+  bereits fehlgeschlagene Runrecords; der Prozess-Exit allein bestimmt nicht die
+  gespeicherte Fehlerkennung. Ein gezielter deterministischer Persistenz-/KILL-
+  Nachweis und die eng begrenzte dritte Tupelprüfung sind in derselben Datei
+  ergänzt. Keine pauschale Fehler-Ausnahmeliste; Produktcode bleibt unverändert.
+  Die ursprünglichen321/326Tests bleiben Vorversionsnachweise. Der endgültige
+  Teststand prüft zusätzlich Signalverbot nach bereits erfolgtem Reap bei Ctrl-C;
+  diese Lücke wurde per realem Kindprozess RED→GREEN nachgewiesen und geschlossen.
+  Abschließende fokussierte Prüfungen: **73Core-Modultests und327kombinierte
+  Control-Tests bestanden**, ohne Skips unter -W error. Vollständiges unabhängiges
+  Testreview und ergänzendes Exact-Byte-Deltareview sind grün. Beide Vollsuiten
+  laufen nun frisch/seriell gegen die eingefrorenen aktuellen Eingaben.
+  Keine Produkt-/Friständerung, pauschale Fehler-Ausnahmeliste, Skips oder
+  Wiederholen-bis-grün. Echte VPN-QA startet erst nach beiden grünen Vollsuiten;
+  aktuell noch kein Listener. Der frühere Timeoutversuch bleibt nicht akzeptiert.
+- Echte VPN-Positiv-/zweite-LAN-Negativprüfung am neuen Dienst steht aus. Andreas
+  hat am12.Dezember einen **höchstens30Minuten laufenden lesenden QA-Listener nach
+  grünen lokalen Prüfungen** bestätigt (privater Beleg `qa-authorization.json`).
+  Diese Voraussetzung ist noch nicht erfüllt: Port8087 bleibt geschlossen.
+  Keine dauerhafte Dienstinstallation.
+- Keine Trainings-/Evaluationsläufe, keine GPU-Anbindung, keine Queue/DB,
+  kein Staging/Commit/Push/Deployment. AP9.2 und spätere Funktionen bleiben aus.
+
+Private Nachweise: `acceptance/ap91-20261211T124623Z/`. Erst nach erneutem grünem
+Review, frischen passenden Suiten und echter VPN-Abnahme darf AP9.1 vollständig
+als abgeschlossen markiert werden. Der folgende AP9.0-Stand bleibt historische
+Abnahme dieses früheren Vertrags-/Testvorbereitungsschritts.
+
+## AP9.0 lokal abgeschlossen — 11. Dezember 2026
+
+Freigabe: Andreas, Discord `1580873825766215683`, ausdrücklich AP9.0.
+**Geliefert ist der Vertrags-/Testvorbereitungsschritt, kein neuer Webdienst.**
+
+### Artefakte
+
+- [AP9_CONTROL_CONTRACT.md](AP9_CONTROL_CONTRACT.md): Frameworkentscheidung,
+  VPN-/Host-/Origin-/CSRF-Grenze, private Elternfreigabe, schmale API,
+  Einzelparameterregeln, Ressourcen/Quoten, Dateirechte, Workerübergabe,
+  Idempotenz-/Crashvertrag, Rollbackziel und Freigabegrenzen.
+- `specs/ap9_control_acceptance.json`: maschinenlesbarer Vertrag, Routen,
+  Parameter, Grenzen, vorbereitete HTTP-Szenarien und spätere Abnahmematrix.
+- `tests/test_ap9_contract_plan.py`: ausführbare statische Vertragsgates und
+  synthetische reale AP5-Prerequisite-Tests; zukünftige HTTP-Tests sind bei
+  fehlendem Control-Dienst ausdrücklich übersprungen.
+
+### Wirklich geprüft
+
+- Graphify-Abfrage vor Quellenprüfung; Graph nach neuem Testmodul aktualisiert.
+  Codegraph2732Knoten/9603Kanten/104Communities; Dokumente nicht indexiert.
+- Bestehende Queue-/Variantentests vor Änderungen: **78 bestanden**.
+- Abschließender fokussierter Lauf mit dem neuen Vertragsmodul: **92 bestanden,
+  16 übersprungen**, Exit0,72,14s. Kein vollständiger Gesamtsuitenlauf behauptet.
+- Die16Skips sind ausschließlich zukünftige AP9.1-HTTP-Fälle: **keine bestandene
+  HTTP-, Socket-, VPN-, Browser- oder Produktionsabnahme des neuen Dienstes**.
+- Bestehende Elternartefakte vollständig über Registry/Manifest geprüft;
+  Weight-Decay-Ableitung nur im Speicher, kein Job, keine Roh-CSV geöffnet.
+- Reale LAN-Ablehnung am alten Viewer einschließlich gefälschtem VPN-Header
+  bestätigt. Positive echte VPN-Evidenz stammt aus dessen früherer Abnahme am
+  9.Dezember, nicht aus einem neuen Control-Dienst.
+- Unabhängiger Queueaudit und anschließend unabhängiges Vertragsreview bestanden;
+  Review: keine blockierenden Sicherheits-/Logikbefunde. Test-, JSON- und
+  Vertragsbytes stimmen mit den geprüften SHA256 überein.
+
+Wesentliche geklärte Lücken: AP5 dedupliziert Browseraufträge nicht; Quoten und
+Workerlocks sind queue-lokal; Parent muss in der Zielregistry liegen; Dezimal-
+No-ops brauchen numerischen Browservergleich; HTTP darf `work_jobs` auch nicht
+zur Recovery aufrufen. Diese Lücken sind **nicht bereits implementiert behoben**,
+sondern konkrete Gates für AP9.2/9.3.
+
+### Vor dem nächsten Phasenabschluss verpflichtend ergänzen
+
+Das unabhängige Review hat folgende nichtblockierende Folgepunkte festgehalten:
+
+1. **AP9.1:** richtiger Origin + echter gültiger Framework-CSRF-Token muss den
+   ausgeschalteten Mutationspfad erreichen (`phase_disabled`). Origin-negative
+   Tests ebenfalls mit gültigem Token isolieren, damit fehlender CSRF-Token
+   nicht versehentlich einen defekten Origin-Guard verdeckt. Unbekannte Entwürfe,
+   Fehler-Envelopes/Codes, Cookieflags und CSP explizit testen. Alle dafür
+   erforderlichen HTTP-Skips müssen vor AP9.1-Abnahme aufgelöst sein.
+2. **AP9.1:** konkrete Framework-/Python-Versionen isoliert installieren und
+   pinnen; Socket-Accept-Guard vor Handlerallokation, gebundene Puffer/Timeouts
+   und echte VPN-/LAN-Grenze testen. Suchauszüge sind keine Framework-Abnahme.
+3. **Vor AP9.2/9.3:** exakte begrenzte Response-Feldschemas, Cursorpagination und
+   öffentliche reserved-/unresolved-Einreichungsantworten konkretisieren;
+   vorhandene API-/Fail-closed-Entscheidungen nicht umdeuten.
+4. **AP9.2/9.3:** statische Vertragsassertionen für alle Parentpins, Parameter-,
+   Transport- und Aggregatquoten erweitern; semantische HTTP-/Crash-/Prozessprüfungen
+   ersetzen diese Strukturprüfungen nicht. Admissioncallback, atomare Quote,
+   erlaubte Workerumgebung und globale verwaltete Trainingslease implementieren
+   und synthetisch verifizieren, ehe irgendein echter Submit aktiviert wird.
+
+### Unverändert / nicht freigegeben
+
+- Kein neuer produktiver Zustand unter `control-v1`, kein neuer Listener8087,
+  keine installierten Frameworkpakete und keine Dienst-/Router-/VPN-Änderung.
+- Keine Trainings-/Evaluationsläufe oder GPU-Verbindung. Bestehende Anwendung,
+  bisherige Tests und alte Berichte/Elternartefakte unverändert.
+- Kein Staging, Commit, Push oder Deployment. Vorbestehende Änderungen an
+  `REPORT_VIEWER.md` und `deploy/market-trader-reports.service` bleiben unberührt.
+
+Private Evidenz: `acceptance/ap90-20261211T090919Z/`, insbesondere
+`prerequisites.json`, `tests-final.json`, beide Testlogs, Vorher-/Nachherinventar
+und Abschlussreceipt; unabhängige Audit-/Review-JSONs zusätzlich im acceptance-
+Wurzelverzeichnis. Nachweise bleiben außerhalb Git und Website.
+
+**Nächster freizugebender Schritt: AP9.1 — begrenzter VPN-geschützter lesender
+Control-Bereich.** Noch keine Formular-/Submit-/Workeraktivierung daraus ableiten.

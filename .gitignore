@@ -1,5 +1,9 @@
 *.csv
 *.html
+# AP9 Control templates are application source, not generated reports.
+!src/market_trader/control_templates/control.html
+!src/market_trader/control_templates/draft_form.html
+!src/market_trader/control_templates/draft_preview.html
 *.pyc
 *.xml
 *.iml

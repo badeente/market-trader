@@ -1,0 +1,8 @@
+label { display: block; margin-top: 1rem; font-weight: 650; }
+input, select, textarea { display: block; width: 100%; max-width: 100%; min-width: 0; padding: .8rem; margin-top: .4rem; border: 1px solid #75849a; border-radius: .4rem; background: #101725; color: #e7edf7; font: inherit; }
+textarea { resize: vertical; }
+button:not(:disabled) { cursor: pointer; background: #285d8a; color: #fff; }
+a { color: #a4d5ff; overflow-wrap: anywhere; }
+:focus-visible { outline: 3px solid #aad7ff; outline-offset: 3px; }
+[hidden] { display: none; }
+#draft-status { border-left: 3px solid #a4d5ff; padding-left: .75rem; min-height: 1.6em; }
