@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token() }}"><title>Aufträge · AP9.3</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='control.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='drafts.css') }}">
+<script src="{{ url_for('static', filename='jobs.js') }}" defer></script></head>
+<body><main><h1>Begrenzte Aufträge</h1>{% include 'job_controls.html' %}<a href="/control/">Neuen Entwurf erstellen</a></main></body></html>

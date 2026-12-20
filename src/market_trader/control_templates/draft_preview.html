@@ -1,11 +1,12 @@
 <!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gespeicherte Vorschau · AP9.2</title>
+<title>Gespeicherte Vorschau · {{ 'AP9.3' if jobs_enabled else 'AP9.2' }}</title>
+{% if jobs_enabled %}<meta name="csrf-token" content="{{ csrf_token() }}"><script src="{{ url_for('static', filename='jobs.js') }}" defer></script>{% endif %}
 <link rel="stylesheet" href="{{ url_for('static', filename='control.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='drafts.css') }}">
 </head><body><main>
-<header><p class="phase">AP9.2 · Unveränderliche Vorschau</p><h1>{{ draft.name }}</h1><p>{{ draft.hypothesis }}</p>
-<p>{{ draft.warning }}</p><p>Kein Training, kein Worker, kein Auftrag.</p></header>
+<header><p class="phase">{{ 'AP9.3' if jobs_enabled else 'AP9.2' }} · Unveränderliche Vorschau</p><h1>{{ draft.name }}</h1><p>{{ draft.hypothesis }}</p>
+<p>{{ draft.warning }}</p>{% if jobs_enabled %}<p>AP9.3 · Aufnahme in die Queue startet keinen Worker. Ausführung verlangt separate Freigabe.</p>{% else %}<p>Kein Training, kein Worker, kein Auftrag.</p>{% endif %}</header>
 <section aria-labelledby="diff"><h2 id="diff">Genau eine Änderung</h2><p>Referenz: {{ draft.reference.label }} · {{ draft.parent_id }}</p>
 {% for change in draft.changes %}<dl><dt>Parameter</dt><dd>{{ change.field }}</dd><dt>Kategorie</dt><dd>{{ change.category }}</dd>
 <dt>Referenzwert</dt><dd>{{ change.left }}</dd><dt>Neuer Wert</dt><dd>{{ change.right }}</dd></dl>{% endfor %}
@@ -20,7 +21,12 @@
 <p>Wall {{ draft.budget.wall_seconds }} s · CPU {{ draft.budget.cpu_seconds }} s · Adressraum {{ draft.budget.memory_mib }} MiB (keine RAM-Reservierung) · maximal {{ draft.budget.max_epochs }} Epochen.</p>
 <p>Ein späterer MLP-Auftrag berechnet zusätzlich eine separate Ridge-Kontrolle. CPU · float64 · ein Thread.</p>
 <p>Training: 2021–2023. Entwicklung und Checkpoint: 2024. Kein neues 2025-Scoring.</p>
-<button type="button" disabled>Training starten — abgeschaltet</button>
+{% if jobs_enabled %}
+<div id="job-preview" data-draft="{{ draft.draft_id }}" data-review="{{ draft.review_sha256 }}">
+<label><input id="job-ack" type="checkbox"> Ich bestätige genau diese Vorschau und das feste Budget: ein MLP plus Ridge-Kontrolle; keine automatische Wiederholung.</label>
+<button id="job-submit" type="button" disabled>Bestätigten Auftrag einreichen</button></div>
+{% include 'job_controls.html' %}
+{% else %}<button type="button" disabled>Training starten — abgeschaltet</button>{% endif %}
 <a href="/control/">Neuen Entwurf erstellen</a></section>
 <footer>Dieser Vorschau-Link bleibt nach Neustart verfügbar, solange Ablauf und Kontextprüfung ihn zulassen.</footer>
 </main></body></html>

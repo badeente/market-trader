@@ -146,13 +146,8 @@ _POLICY_KEYS = ('CONTROL_STAGE', 'CONTROL_ORIGIN', 'CONTROL_ALLOWED_NETWORKS',
                 'CONTROL_TRAINING_ENABLED', 'CONTROL_WORKER_ENABLED', 'WTF_CSRF_ENABLED')
 
 
-def current_context(policy):
-    """Bound source identity + installed metadata; never run git or a trainer.
-
-    Source declarations are not checked against CSV bytes in this phase. Missing
-    numerical dependencies in this intentionally separate Control env are explicit.
-    """
-    from market_trader.control_web import _ALLOWED_CHANGES
+def source_identity():
+    """Bound code/assets inventory, usable without optional web dependencies."""
     package = Path(__file__).resolve().parent
     source = {}
     paths = sorted([*package.glob('*.py'), *package.glob('control_templates/*'),
@@ -170,6 +165,13 @@ def current_context(policy):
         if len(raw) != size:
             raise ValueError('Source changed')
         source[str(path.relative_to(package))] = 'sha256:' + sha256(raw).hexdigest()
+    return source
+
+
+def current_context(policy):
+    """Bound source + installed metadata, without CSV access or execution."""
+    from market_trader.control_web import _ALLOWED_CHANGES
+    source = source_identity()
     dependencies = {}
     for name in ('market-trader', 'Flask', 'Flask-WTF', 'WTForms', 'Werkzeug', 'Jinja2',
                  'MarkupSafe', 'itsdangerous', 'blinker', 'click', 'waitress', 'numpy', 'torch'):
@@ -376,9 +378,10 @@ class DraftStore:
                 db.close()
             self._lock.release()
 
-    def rate_limit(self):
+    def rate_limit(self, *, check_storage=True):
         with self.connect() as db:
-            self._capacity()
+            if check_storage:
+                self._capacity()
             now = time.time()
             db.execute('DELETE FROM mutations WHERE at<=?', (now - 60,))
             if db.execute('SELECT count(*) FROM mutations').fetchone()[0] >= 30:

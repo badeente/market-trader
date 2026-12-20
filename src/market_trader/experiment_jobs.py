@@ -28,6 +28,10 @@ _IMMUTABLE = ('job_id', 'registry', 'parent_id', 'budget', 'metadata', 'config_s
 _MAX_RECORD = 131072
 
 
+class QueueBusy(ValueError):
+    """Finite admission contention; not an ambiguous durable allocation."""
+
+
 def _bounded(value, limit=65536):
     def check(item, depth=0):
         if depth > 12:
@@ -127,17 +131,28 @@ def _write(path, value, *, exclusive=False):
 
 
 @contextmanager
-def _lock(queue, name='.queue.lock', *, nonblocking=False):
+def _lock(queue, name='.queue.lock', *, nonblocking=False, timeout=1.0):
     path = _path(queue / name)
     fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
             raise ValueError('unsafe queue lock')
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
-        except BlockingIOError:
-            raise ValueError('a worker is already active for this queue') from None
+        # timeout=None is for the controller/worker only: they own long-running
+        # state and must never abandon a child because an HTTP caller holds the
+        # (bounded) lock. HTTP/admission callers keep the finite default.
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if nonblocking:
+                    raise ValueError('a worker is already active for this queue') from None
+                if deadline is not None and time.monotonic() >= deadline:
+                    raise QueueBusy('queue lock busy') from None
+                time.sleep(0.005)
         yield fd
     finally:
         # Do not LOCK_UN: a subprocess may retain this flock on parent death.
@@ -150,7 +165,7 @@ def _identifier(job_id):
     return job_id
 
 
-def _read_job(queue, job_id):
+def _read_job(queue, job_id, *, verify_run=True):
     directory = _private(queue / _identifier(job_id))
     record = _read(directory / 'job.json')
     submitted = _read(directory / 'submission.json')
@@ -167,7 +182,7 @@ def _read_job(queue, job_id):
         raise ValueError('unknown job status')
     if _budget(record.get('budget')) != record['budget']:
         raise ValueError('invalid stored budget')
-    if record['status'] == 'completed':
+    if record['status'] == 'completed' and verify_run:
         if not record.get('run_id'):
             raise ValueError('completed job must link a verified completed run')
         run = registry_api.read_run(_path(record['registry']), record['run_id'])
@@ -210,12 +225,19 @@ def _prepare(registry, submission):
                       'config_sha256': registry_api._digest(snapshot)}
 
 
-def _allocate(queue, prepared, allocated):
+def _allocate(queue, prepared, allocated, on_allocated=None):
     detached, fields = prepared
     job_id = 'job-' + uuid4().hex
     directory = queue / job_id
     directory.mkdir(mode=0o700)
     allocated.append(directory)
+    fd = os.open(queue, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    if on_allocated is not None:
+        on_allocated(directory)
     immutable = dict(fields, job_id=job_id, created_at=registry_api._now())
     _write(directory / 'config.json', detached, exclusive=True)
     _write(directory / 'submission.json', immutable, exclusive=True)
@@ -227,13 +249,16 @@ def _allocate(queue, prepared, allocated):
 
 
 def submit_job(queue: Path, registry: Path, payload: dict, *, parent_id: str | None = None,
-               budget: dict | None = None, metadata: dict | None = None) -> dict:
+               budget: dict | None = None, metadata: dict | None = None,
+               admission=None, on_allocated=None) -> dict:
     """Validate completely before allocating one immutable queued snapshot."""
     return submit_jobs(queue, registry, [{'payload': payload, 'parent_id': parent_id,
-                        'budget': budget, 'metadata': metadata}])[0]
+                        'budget': budget, 'metadata': metadata}], admission=admission,
+                       on_allocated=on_allocated)[0]
 
 
-def submit_jobs(queue: Path, registry: Path, submissions: list[dict]) -> list[dict]:
+def submit_jobs(queue: Path, registry: Path, submissions: list[dict], *,
+                admission=None, on_allocated=None) -> list[dict]:
     """Atomically preflight and enqueue a batch of one to four local variants."""
     if type(submissions) is not list or not 1 <= len(submissions) <= 4:
         raise ValueError('submission batch must contain 1..4 jobs')
@@ -241,12 +266,21 @@ def submit_jobs(queue: Path, registry: Path, submissions: list[dict]) -> list[di
     prepared = [_prepare(registry, item) for item in submissions]
     queue = _root(queue, create=True)
     with _lock(queue):
-        if sum(r['status'] == 'queued' for r in _list(queue)) + len(prepared) > 32:
+        records = _list(queue)
+        if (queue / '.control-managed').exists() and (admission is None or on_allocated is None):
+            raise ValueError('managed queue requires confirmed admission bridge')
+        if admission is not None:
+            admission(records)
+        if sum(r['status'] == 'queued' for r in records) + len(prepared) > 32:
             raise ValueError('queue capacity is 32 queued jobs')
         allocated = []
         try:
-            return [_allocate(queue, item, allocated) for item in prepared]
+            return [_allocate(queue, item, allocated, on_allocated) for item in prepared]
         except BaseException as error:
+            if on_allocated is not None:
+                # The durable external intent may already own this allocation.
+                # Never erase or allocate its replacement after uncertainty.
+                raise
             for directory in reversed(allocated):
                 try:
                     shutil.rmtree(_path(directory))
@@ -268,12 +302,12 @@ def _event(directory, event, **details):
         os.fsync(stream.fileno())
 
 
-def cancel_job(queue: Path, job_id: str) -> dict:
+def cancel_job(queue: Path, job_id: str, *, metadata_only=False) -> dict:
     """Cancel queued work atomically; request running cancellation without signals."""
     _identifier(job_id)
     queue = _root(queue)
     with _lock(queue):
-        record = _read_job(queue, job_id)
+        record = _read_job(queue, job_id, verify_run=not metadata_only)
         if record['status'] not in _TERMINAL and not record['cancel_requested']:
             record['cancel_requested'] = True
             directory = queue / job_id
@@ -308,7 +342,7 @@ def _transition(queue, record, status, error=None):
 def _link_run(queue, job_id, run_id):
     if type(run_id) is not str or re.fullmatch(r'run-[0-9a-f]{32}', run_id) is None:
         raise ValueError('invalid run identifier')
-    with _lock(queue):
+    with _lock(queue, timeout=None):  # worker-child path, never HTTP
         record = _read_job(queue, job_id)
         if record['status'] != 'running' or record['run_id'] not in (None, run_id):
             raise ValueError('job is not eligible to link a run')
@@ -426,7 +460,40 @@ def _settle_run(record, reason):
     return False
 
 
-def work_jobs(queue: Path, *, max_jobs: int = 1, total_seconds: int = 900) -> dict:
+def host_lease_root():
+    """One fixed host/user lease for every supported AP5/AP9 controller."""
+    return _root(Path.home() / '.local' / 'state' / 'market-trader', create=True)
+
+
+def validate_lease(fd, path):
+    """Validate an inherited exclusive flock without acquiring/upgrading it."""
+    actual, expected = os.fstat(fd), path.stat(follow_symlinks=False)
+    for info in (actual, expected):
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or info.st_mode & 0o077 or info.st_nlink != 1):
+            raise ValueError('unsafe inherited lease')
+    if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
+        raise ValueError('inherited lease identity mismatch')
+    with open(f'/proc/self/fdinfo/{fd}', encoding='ascii') as stream:
+        lines = stream.read(8192).splitlines()
+    identity = f'{os.major(actual.st_dev):02x}:{os.minor(actual.st_dev):02x}:{actual.st_ino}'
+    if not any('FLOCK  ADVISORY  WRITE' in line and identity in line and line.endswith(' 0 EOF') for line in lines):
+        raise ValueError('inherited descriptor does not hold exclusive lease')
+    probe = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        if (os.fstat(probe).st_dev, os.fstat(probe).st_ino) != (actual.st_dev, actual.st_ino):
+            raise ValueError('lease changed')
+        try:
+            fcntl.flock(probe, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        raise ValueError('inherited lease is not exclusive')
+    finally:
+        os.close(probe)
+
+
+def work_jobs(queue: Path, *, max_jobs: int = 1, total_seconds: int = 900,
+              host_lease_root=None, before_execution=None) -> dict:
     """Drain a finite queue with one fixed Python subprocess at a time."""
     if type(max_jobs) is not int or not 1 <= max_jobs <= 32:
         raise ValueError('max_jobs must be an integer in 1..32')
@@ -434,12 +501,19 @@ def work_jobs(queue: Path, *, max_jobs: int = 1, total_seconds: int = 900) -> di
         raise ValueError('total_seconds must be an integer in 1..3600')
     queue = _root(queue, create=True)
     start = time.monotonic()
+    if (queue / '.control-managed').exists() and before_execution is None:
+        raise ValueError('managed queue requires reconciliation controller')
+    lease_root = (_root(host_lease_root) if host_lease_root is not None
+                  else globals()['host_lease_root']())
     results = []
     recovered = []
-    with _lock(queue, '.worker.lock', nonblocking=True) as worker_fd:
+    with _lock(lease_root, '.training.lock', nonblocking=True) as host_fd, \
+            _lock(queue, '.worker.lock', nonblocking=True) as worker_fd:
         # Children inherit this flock until exit, so acquiring it proves there
         # is no surviving old worker. Never trust/signals PIDs read from disk.
-        with _lock(queue):
+        with _lock(queue, timeout=None):
+            if before_execution is not None:
+                before_execution()  # once per controller iteration, never per history entry
             for stale in _list(queue):
                 if stale['status'] == 'running':
                     completed = _settle_run(stale, 'controller interrupted; no automatic retry')
@@ -447,7 +521,9 @@ def work_jobs(queue: Path, *, max_jobs: int = 1, total_seconds: int = 900) -> di
                         'completed' if completed else 'interrupted',
                         None if completed else 'previous controller exited before recording an outcome'))
         while len(results) < max_jobs and time.monotonic() - start < total_seconds:
-            with _lock(queue):
+            with _lock(queue, timeout=None):
+                if before_execution is not None:
+                    before_execution()
                 queued = [r for r in _list(queue) if r['status'] == 'queued']
                 if not queued:
                     break
@@ -458,18 +534,21 @@ def work_jobs(queue: Path, *, max_jobs: int = 1, total_seconds: int = 900) -> di
             env = os.environ.copy()
             env['MARKET_TRADER_WORKER_FD'] = str(worker_fd)
             env['MARKET_TRADER_WORKER_PARENT'] = str(os.getpid())
+            env['MARKET_TRADER_HOST_FD'] = str(host_fd)
+            env['MARKET_TRADER_HOST_LOCK'] = str(lease_root / '.training.lock')
             command = [sys.executable, '-m', 'market_trader.experiment_job_worker',
                        '--queue', str(queue), '--job-id', record['job_id']]
             process = None
             termination = None
+            failure = None
             outcome = 'failed'
             deadline = min(start + total_seconds, time.monotonic() + record['budget']['wall_seconds'])
             try:
                 process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    start_new_session=True, close_fds=True, pass_fds=(worker_fd,), env=env)
+                    start_new_session=True, close_fds=True, pass_fds=(worker_fd, host_fd), env=env)
                 while _poll_owned(process) is None:
-                    current = read_job(queue, record['job_id'])
+                    current = read_job(queue, record['job_id'], lock_timeout=None)
                     if current['cancel_requested']:
                         outcome = 'cancelled'
                         _stop_owned(process)
@@ -486,22 +565,37 @@ def work_jobs(queue: Path, *, max_jobs: int = 1, total_seconds: int = 900) -> di
                 error = None if code == 0 else f'worker exited with status {code}'
             except OSError as exc:
                 error = str(exc)[:1024]
+            except Exception as exc:
+                # Any supervision failure still stops/reaps the owned child (finally)
+                # and settles the record below; only a fixed sanitized text is stored.
+                failure = exc
+                error = 'worker supervision failed'
             finally:
                 if process is not None and process.returncode is None:
                     _stop_owned(process)
-            with _lock(queue):
+            with _lock(queue, timeout=None):
                 record = _read_job(queue, record['job_id'])
                 if termination is not None:
                     record['termination'] = termination
                 completed = _settle_run(record, outcome)
                 results.append(_transition(queue, record, 'completed' if completed else outcome,
                                            None if completed else error))
+            if failure is not None:
+                raise ValueError('worker supervision failed') from failure
     return {'processed': len(results), 'jobs': results, 'recovered': recovered,
             'elapsed_seconds': time.monotonic() - start}
 
 
-def read_job(queue: Path, job_id: str) -> dict:
+def read_job(queue: Path, job_id: str, *, lock_timeout=1.0) -> dict:
+    """HTTP callers keep the finite wait; controller/worker pass None."""
     _identifier(job_id)
     queue = _root(queue)
-    with _lock(queue):
+    with _lock(queue, timeout=lock_timeout):
         return _read_job(queue, job_id)
+
+
+def read_job_metadata(queue: Path, job_id: str) -> dict:
+    """Bounded snapshot integrity only; no completed-run/artifact traversal."""
+    queue = _root(queue)
+    with _lock(queue):
+        return _read_job(queue, _identifier(job_id), verify_run=False)

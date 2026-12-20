@@ -4,14 +4,14 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="csrf-token" content="{{ csrf_token() }}">
-  <title>Experiment-Control · AP9.2 Entwürfe</title>
+  <title>Experiment-Control · {{ 'AP9.3' if jobs_enabled else 'AP9.2' }} Entwürfe</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='control.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='drafts.css') }}">
   <script src="/control/static/drafts.js" defer></script>
 </head>
 <body><main>
-<header><p class="phase">AP9.2 · Entwurf und Vorschau</p><h1>Eine Variante vorbereiten</h1>
-<p>Kein Training, kein Worker und keine Aufträge. Jeder Entwurf ist eine neue unveränderliche Revision.</p>
+<header><p class="phase">{{ 'AP9.3' if jobs_enabled else 'AP9.2' }} · Entwurf und Vorschau</p><h1>Eine Variante vorbereiten</h1>
+{% if jobs_enabled %}<p>Entwürfe starten kein Training. Bestätigung und Queue-Aufnahme erfolgen erst in der gespeicherten Vorschau. Worker separat freizugeben.</p><a href="/control/jobs">Gespeicherte Aufträge und verlorene Antworten prüfen</a>{% else %}<p>Kein Training, kein Worker und keine Aufträge. Jeder Entwurf ist eine neue unveränderliche Revision.</p>{% endif %}
 <p>Historische Referenz, kein frischer A/B-Vergleich. Software-/Runtimeabweichungen bleiben sichtbar; kein Gewinner-Ranking.</p></header>
 <section aria-labelledby="selection"><h2 id="selection">Freigegebene Referenz</h2>
 {% if not parents %}<p>Keine freigegebene Referenz vorhanden.</p>{% endif %}
@@ -51,5 +51,5 @@
 <p>Training: 2021–2023. Entwicklung und Checkpoint: 2024. Kein neues 2025-Scoring.</p>
 <p>Entwürfe gelten 15 Minuten, maximal 20 gleichzeitig; 30 Mutationsanfragen pro Minute insgesamt. Ablauf oder Kontextänderung erfordert einen neuen Entwurf.</p>
 <button type="button" disabled>Training starten — abgeschaltet</button></section>
-<footer>VPN-geschützter Entwurfsbereich. AP9.3+ bleiben abgeschaltet.</footer>
+<footer>{% if jobs_enabled %}Privater Queue-Control · Ergebnisvergleich AP9.4 abgeschaltet.{% else %}VPN-geschützter Entwurfsbereich. AP9.3+ bleiben abgeschaltet.{% endif %}</footer>
 </main></body></html>

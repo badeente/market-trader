@@ -1,5 +1,57 @@
 # AP9 — aktueller Lieferstand
 
+## AP9.3 — begrenzter Start, Status und Abbruch — technisch abgenommen, echter Heimnetztest bestanden — 20. Dezember 2026
+
+**Stand:** Umsetzung abgeschlossen, unabhängig geprüft, vollständige Suiten, installiertes
+Paket und Browser (Desktop/390/320, lokale Simulation) bestanden; Andreas hat Entwurf, Vorschau,
+Neuladen, Start (genau ein Job, `queued`), wiederholten Start mit gleichem Schlüssel (derselbe Job)
+und Abbruch im Heimnetz (Client 10.10.1.128, Fenster 18:58–19:17 UTC) bestätigt
+(`1584287999951380624`, `1584288436523761685`). **Es lief kein Worker und kein Training.**
+
+- Vollsuiten auf den endgültigen Bytes: Core 2599 bestanden / 57 Skips / 0 Fehler (1107 s);
+  Control 3092 bestanden / 26 Skips / 0 Fehler (1553 s von 1800 s Budget — knapp). 173 Eingaben unverändert.
+- Unabhängige Reviews: Queue/Admission (zwei Blocker, behoben), Worker/UI (Blocker behoben),
+  Abschluss-Review, CSS-Delta, `jobs.js`-Delta ohne Blocker. Fehlgeschlagene Zwischenstände
+  (u.a. Reviews wegen Nutzungslimit, erste Browserprüfung wegen Überlauf) bleiben als Belege erhalten.
+- Behoben im Verlauf: dauerhaft blockierende Reservierung nach Fehler vor der Allokation (jetzt
+  terminal `rejected`), 1-s-Sperrlimit im Controller/Worker, Mehrfacheinreichung pro Entwurf
+  (serverseitig `draft_already_submitted`), quadratischer Vorabcheck, Importbyte-Reservierung,
+  Dateideskriptor beim Kopieren, Layoutüberlauf auf schmalen Bildschirmen, `csrf_failed`-Meldung und
+  Wiederaufnahme der Statusabfrage nach Sichtbarwerden. Legacytest `tests/test_experiment_jobs.py` nur
+  an den gemeinsamen Rechner-Lease angepasst (ausdrücklich freigegeben; exakte Erwartungswerte unverändert).
+- **Grenzen / offen:**
+  - Echte Gerätebeobachtung: Abbruch von der bereits offenen Vorschauseite lieferte dreimal 403
+    `csrf_failed` (Mobile Safari, Seite war vermutlich im Hintergrund); frische Seite: 200. Lokal nicht
+    reproduziert; Cookie-Verlust erzeugt dasselbe Muster. Ursache am Gerät nicht bewiesen. Die Oberfläche
+    zeigt jetzt eine klare Meldung; Wahrscheinlichste Ursache: Cookie nicht mitgesendet.
+  - Nicht echt getestet: doppelter Start mit neuem Schlüssel aus zweitem Tab (nur lokaler Browser),
+    Zugriff über VPN für AP9.3 (nur AP9.2 belegt), Abbruch eines **laufenden** Jobs über HTTP mit echtem Fit.
+  - Stirbt der Prozess genau zwischen Speichern der Einreichung und deren Ablehnung, bleibt der Eintrag
+    fail-closed blockierend; Klärung nur per manueller SQLite-Bearbeitung (kein Werkzeug). Abgelehnte
+    Einreichungen zählen weiter zu den Kontingenten.
+  - Einreichung dauerte lokal 1,6–9,6 s (Importkopie, Kapazitätsprüfung); `channel_timeout` 10 s ist knapp;
+    ein Browser-Wiederholungsversuch kann 503 „Privater Zustand belegt“ erzeugen (sicher behandelt).
+  - Kein dauerhafter Control-/Worker-Dienst, keine echten Fits, Worker nicht installiert; die echte
+    Parent-Referenz wurde nur in einen Testordner kopiert (Original unverändert).
+  - Backlog: Entwurfsliste/Link zurück zum Entwurf, klarere Formularfehler (z. B. Zeilenumbruch in der
+    Hypothese), Timeout-Reserve, Lease-Pfad nicht von `$HOME` abhängig.
+
+### Historischer Zwischenstand (Umsetzung beauftragt)
+
+- Freigabe: Andreas, Discord `1584224660126564543`: abgenommenen Stand committen,
+  danach mit AP9.3 fortfahren. AP9.2 lokal als
+  `249281cef2ddadef3d7acf22040217b1cbcc45be` committed; 31 explizite Dateien,
+  unabhängige Commit-Closure bestanden, Arbeitsbaum unmittelbar danach sauber.
+  Kein Push. Frühere Nichtfreigaben unten sind datierte historische Zustände.
+- Jetzt beauftragt: idempotente Queueübergabe mit dauerhafter Intent-/Jobbindung,
+  begrenzter separater Worker, Status und Abbruch, synthetische Lebenszyklusprüfung.
+  Implementierung mit vertikalem RED/GREEN läuft; noch keine technische Abnahme.
+- Keine echten Fits oder neue Evaluation, keine GPU-Änderung, kein permanenter
+  Control-/Worker-Dienst, kein neues Netzwerkfenster oder Viewer-Eingriff.
+  Bestehende Heimnetz+VPN-Grenze und Ressourcenbudgets bleiben bestehen.
+- Private Nachweise: `acceptance/ap93-20261220/`; AP9.2-Commit-Closure unter
+  `acceptance/ap92-commit-20261220T150837Z/`.
+
 ## AP9.2 — abgeschlossen und persönlich abgenommen — 20. Dezember 2026
 
 - Technische Abnahme einschließlich neuer LAN+VPN-Regel bestanden: Core 2583

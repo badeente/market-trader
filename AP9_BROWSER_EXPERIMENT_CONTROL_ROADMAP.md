@@ -167,6 +167,12 @@ Lieferung: Werte übernehmen, erklärtes Einzelparameterformular, Name/Hypothese
 
 ### AP9.3 – Begrenzter Start, Status und Abbruch
 
+**Umgesetzt und abgenommen am 20. Dezember 2026 (queue-only).** Idempotente Übergabe,
+Status und Abbruch, getrenntes Worker-Einstiegsskript (nicht installiert), Host-Lease;
+unabhängige Reviews, Vollsuiten, Paket/Browser und echter Heimnetztest ohne Training bestanden.
+Offene Grenzen (Gerätebeobachtung `csrf_failed`, kein VPN-/Zweittab-Realtest, kein echter Fit) in
+[AP9_STATUS.md](AP9_STATUS.md) und [AP9_JOB_CONTROL.md](AP9_JOB_CONTROL.md). Reale Fits bleiben AP9.5.
+
 Lieferung: idempotente Übergabe an vorhandene Queue, separater beaufsichtigter Worker, laufende Statusanzeige, verständlicher Abbruch und Wiederauffinden nach Browserneustart. Nicht einfach einen unbeschränkten Queue-Daemon installieren.
 
 **Abnahme:** Doppelklick/Netzwiederholung erzeugt genau einen Job; maximal ein aktiver Worker; Quoten und harte Grenzen greifen. Queued/Running-Abbruch, Timeout, Worker-/Control-Neustart und verloren gegangene Antworten sind synthetisch geprüft. Keine falschen Erfolgsmeldungen oder stillen Wiederholungen; ein Job besitzt seine richtige Run-Zuordnung dauerhaft vor sichtbarer Ausführung.

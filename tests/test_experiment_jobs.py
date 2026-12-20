@@ -209,7 +209,8 @@ def cancellation_observer(monkeypatch):
         assert command[:3] == [sys.executable, '-m', 'market_trader.experiment_job_worker']
         assert kwargs['start_new_session'] is True
         assert kwargs['close_fds'] is True
-        assert kwargs['pass_fds'] == (int(kwargs['env']['MARKET_TRADER_WORKER_FD']),)
+        assert kwargs['pass_fds'] == (int(kwargs['env']['MARKET_TRADER_WORKER_FD']),
+                                      int(kwargs['env']['MARKET_TRADER_HOST_FD']))
         observed['command'] = list(command)
         if observed['worker_code'] is not None:
             # Trusted test literal only; no production command/config extension.
@@ -254,15 +255,17 @@ def _wait_executor(ready, future):
 def _cancel_with_controller(queue, job, ready):
     from concurrent.futures import ThreadPoolExecutor
     jobs = api()
+    host = jobs._root(queue.parent / 'host-lease', create=True)  # isolated host lease
+    probe_host = jobs._root(queue.parent / 'host-probe', create=True)
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future = pool.submit(jobs.work_jobs, queue, total_seconds=6)
+        future = pool.submit(jobs.work_jobs, queue, total_seconds=6, host_lease_root=host)
         resource = None
         try:
             resource = _wait_executor(ready, future)
             record = jobs.read_job(queue, job['job_id'])
             assert record['status'] == 'running' and record['run_id']
             with pytest.raises(ValueError, match='worker'):
-                jobs.work_jobs(queue)
+                jobs.work_jobs(queue, host_lease_root=probe_host)
             jobs.cancel_job(queue, job['job_id'])
             return future.result(timeout=6)
         finally:
@@ -638,15 +641,20 @@ def test_cooperative_worker_persists_exact_termination(tmp_path, cancellation_ob
     # Worker-only persistence fixture: bounded external owner, not a modified
     # production controller grace. Allow real registry fsync to finish before
     # invoking real stale-controller recovery below.
-    with jobs._lock(queue, '.worker.lock', nonblocking=True) as worker_fd:
+    host = jobs._root(tmp_path / 'host', create=True)  # isolated host lease
+    other_host = jobs._root(tmp_path / 'other-host', create=True)
+    with jobs._lock(host, '.training.lock', nonblocking=True) as host_fd, \
+            jobs._lock(queue, '.worker.lock', nonblocking=True) as worker_fd:
         with jobs._lock(queue):
             jobs._transition(queue, job, 'running')
         env = dict(os.environ, MARKET_TRADER_WORKER_FD=str(worker_fd),
-                   MARKET_TRADER_WORKER_PARENT=str(os.getpid()))
+                   MARKET_TRADER_WORKER_PARENT=str(os.getpid()),
+                   MARKET_TRADER_HOST_FD=str(host_fd),
+                   MARKET_TRADER_HOST_LOCK=str(host / '.training.lock'))
         child = jobs.subprocess.Popen([sys.executable, '-m', 'market_trader.experiment_job_worker',
             '--queue', str(queue), '--job-id', job['job_id']], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True,
-            close_fds=True, pass_fds=(worker_fd,), env=env)
+            close_fds=True, pass_fds=(worker_fd, host_fd), env=env)
         try:
             deadline = time.monotonic() + 3
             while not ready.exists() and time.monotonic() < deadline:
@@ -654,7 +662,7 @@ def test_cooperative_worker_persists_exact_termination(tmp_path, cancellation_ob
                 time.sleep(0.01)
             assert ready.exists()
             with pytest.raises(ValueError, match='worker'):
-                jobs.work_jobs(queue)
+                jobs.work_jobs(queue, host_lease_root=other_host)
             record = jobs.cancel_job(queue, job['job_id'])
             os.killpg(child.pid, signal.SIGTERM)
             assert jobs._wait_owned(child, timeout=6) == 1
@@ -677,7 +685,7 @@ def test_cooperative_worker_persists_exact_termination(tmp_path, cancellation_ob
     # Real recovery must retain the worker's persisted error, not manufacture
     # a cancelled controller outcome or overwrite it with JobInterrupted.
     assert jobs.read_job(queue, job['job_id'])['cancel_requested'] is True
-    recovered = jobs.work_jobs(queue, total_seconds=2)
+    recovered = jobs.work_jobs(queue, total_seconds=2, host_lease_root=other_host)
     assert recovered['processed'] == 0 and recovered['jobs'] == []
     assert [r['status'] for r in recovered['recovered']] == ['interrupted']
     assert jobs.registry_api.read_run(runs, record['run_id']) == run

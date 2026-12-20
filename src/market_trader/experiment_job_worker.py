@@ -55,11 +55,10 @@ def main(argv=None):
     queue = jobs._root(args.queue)
     # Only an explicit local controller can launch this internal entry point.
     fd = int(os.environ['MARKET_TRADER_WORKER_FD'])
-    actual = os.fstat(fd)
-    expected = (queue / '.worker.lock').stat(follow_symlinks=False)
-    if (actual.st_dev, actual.st_ino) != (expected.st_dev, expected.st_ino):
-        raise ValueError('worker lock descriptor mismatch')
-    record = jobs.read_job(queue, args.job_id)
+    jobs.validate_lease(fd, queue / '.worker.lock')
+    jobs.validate_lease(int(os.environ['MARKET_TRADER_HOST_FD']),
+                        Path(os.environ['MARKET_TRADER_HOST_LOCK']))
+    record = jobs.read_job(queue, args.job_id, lock_timeout=None)
     if record['status'] != 'running':
         raise ValueError('job is not running')
     config = jobs.experiment_config_from_payload(jobs._read(queue / args.job_id / 'config.json'))

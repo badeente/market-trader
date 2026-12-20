@@ -6,3 +6,8 @@ a { color: #a4d5ff; overflow-wrap: anywhere; }
 :focus-visible { outline: 3px solid #aad7ff; outline-offset: 3px; }
 [hidden] { display: none; }
 #draft-status { border-left: 3px solid #a4d5ff; padding-left: .75rem; min-height: 1.6em; }
+/* AP93-UI-OVERFLOW: unbroken job ids/status text must wrap, never widen the page. */
+#jobs-list { min-width: 0; max-width: 100%; padding-left: 1.25rem; }
+#jobs-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .75rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+#jobs-list li button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+#job-status { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }

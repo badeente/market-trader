@@ -55,6 +55,7 @@ def _strict_object(raw):
 _CONFIG_KEYS = {
     "TESTING", "SECRET_KEY", "SECRET_KEY_FILE", "CONTROL_STAGE", "CONTROL_ORIGIN",
     "CONTROL_ALLOWED_NETWORKS", "CONTROL_STATE_ROOT", "CONTROL_PARENT_CATALOG",
+    "CONTROL_WORK_ROOT",
     "CONTROL_TRAINING_ENABLED", "CONTROL_WORKER_ENABLED", "WTF_CSRF_ENABLED",
 }
 _REQUIRED_KEYS = {"CONTROL_STAGE", "CONTROL_ORIGIN", "CONTROL_ALLOWED_NETWORKS",
@@ -99,7 +100,7 @@ def _validated_config(config):
     values = dict(config)
     if type(values.get("TESTING", False)) is not bool:
         raise ValueError("TESTING must be a boolean")
-    if (values["CONTROL_STAGE"] not in ("AP9.1", "AP9.2")
+    if (values["CONTROL_STAGE"] not in ("AP9.1", "AP9.2", "AP9.3")
             or values["CONTROL_TRAINING_ENABLED"] is not False
             or values["CONTROL_WORKER_ENABLED"] is not False
             or values.get("WTF_CSRF_ENABLED", True) is not True
@@ -388,7 +389,7 @@ def create_app(config):
     for entry in catalog:
         _parent_projection(entry)  # Fail closed at startup; never silently drop a damaged parent.
     store = None
-    if config["CONTROL_STAGE"] == "AP9.2":
+    if config["CONTROL_STAGE"] in {"AP9.2", "AP9.3"}:
         from market_trader.control_drafts import DraftError, DraftStore
         try:
             state_root = Path(config.get("CONTROL_STATE_ROOT")).resolve(strict=True)
@@ -398,6 +399,10 @@ def create_app(config):
         except (OSError, TypeError) as exc:
             raise ValueError('Explicit pre-existing Control state required') from exc
         store = DraftStore(config.get("CONTROL_STATE_ROOT"))
+    job_control = None
+    if config['CONTROL_STAGE'] == 'AP9.3':
+        from market_trader.control_jobs import JobControl
+        job_control = JobControl(store, config.get('CONTROL_WORK_ROOT'), catalog, config)
     app = Flask(__name__, template_folder="control_templates",
                 static_folder="control_static", static_url_path="/control/static")
     app.config.update(config)
@@ -431,7 +436,7 @@ def create_app(config):
         # rate state. Unsupported TRACE/CONNECT never gain a state mutation.
         if store is not None and request.method in app.config['WTF_CSRF_METHODS']:
             try:
-                store.rate_limit()
+                store.rate_limit(check_storage=job_control is None)
             except DraftError as exc:
                 return error(exc.status, exc.code, exc.message)
 
@@ -479,7 +484,7 @@ def create_app(config):
     def control():
         try:
             return render_template("draft_form.html" if store is not None else "control.html",
-                                   parents=[_parent_projection(entry) for entry in catalog])
+                                   parents=[_parent_projection(entry) for entry in catalog], jobs_enabled=job_control is not None)
         except ValueError:
             return error(409, "parent_integrity_failed", "Referenzprüfung fehlgeschlagen.")
 
@@ -507,7 +512,7 @@ def create_app(config):
                 record, original = _bounded_parent(entry)
                 public = store.recheck(private, entry, original, record, app.config)
                 if request.path.startswith('/control/drafts/'):
-                    return render_template('draft_preview.html', draft=public)
+                    return render_template('draft_preview.html', draft=public, jobs_enabled=job_control is not None)
                 return jsonify(data=public)
             except DraftError as exc:
                 return error(exc.status, exc.code, exc.message)
@@ -515,16 +520,50 @@ def create_app(config):
                 return error(409, "parent_integrity_failed", "Referenzprüfung fehlgeschlagen.")
         return error(404, "not_found", "Entwurf nicht gefunden.")
 
+    @app.get('/control/jobs')
+    def job_page():
+        if job_control is None:
+            return error(409, 'phase_disabled', 'Aufträge in dieser Phase abgeschaltet.')
+        return render_template('jobs.html')
+
     @app.get("/control/api/v1/jobs")
     @app.get("/control/api/v1/jobs/<job_id>")
     @app.get("/control/api/v1/jobs/<job_id>/result")
     def jobs(job_id=None):
+        if job_control is not None:
+            try:
+                if request.path.endswith('/result'):
+                    return error(409, 'result_not_ready', 'Ergebnisvergleich erst in AP9.4 verfügbar.')
+                if job_id is not None:
+                    return jsonify(data=job_control.status(job_id))
+                if set(request.args) - {'limit', 'cursor'} or any(len(request.args.getlist(k)) != 1 for k in request.args):
+                    return error(400, 'invalid_pagination', 'Ungültige Seitenauswahl.')
+                return jsonify(data=job_control.listing(int(request.args.get('limit', '25')),
+                                                       int(request.args.get('cursor', '0'))))
+            except DraftError as exc:
+                return error(exc.status, exc.code, exc.message)
+            except job_control.busy_error:
+                return error(503, 'state_unavailable', 'Status belegt; später erneut abfragen.')
+            except (ValueError, TypeError):
+                return error(400, 'invalid_request', 'Ungültige Kennung oder Seitenauswahl.')
         return error(409, "phase_disabled", f"In {config['CONTROL_STAGE']} abgeschaltet; kein Training.")
 
     @app.post("/control/api/v1/drafts")
     @app.post("/control/api/v1/jobs")
     @app.post("/control/api/v1/jobs/<job_id>/cancel")
     def disabled_mutation(job_id=None):
+        if job_control is not None and request.path != '/control/api/v1/drafts':
+            try:
+                if job_id is not None:
+                    return jsonify(data=job_control.cancel(job_id, g.control_payload))
+                public, status = job_control.submit(g.control_payload)
+                return jsonify(data=public), status
+            except DraftError as exc:
+                return error(exc.status, exc.code, exc.message)
+            except job_control.busy_error:
+                return error(503, 'state_unavailable', 'Aufnahme belegt; gespeicherten Schlüssel beibehalten.')
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                return error(409, 'submission_unresolved', 'Aufnahme nicht verfügbar; keine automatische Wiederholung.')
         if store is not None and request.path == "/control/api/v1/drafts":
             try:
                 from market_trader.control_drafts import validate_request

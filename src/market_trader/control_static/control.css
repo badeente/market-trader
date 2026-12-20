@@ -4,11 +4,11 @@ body { margin: 0; }
 main { max-width: 62rem; margin: auto; padding: clamp(1rem, 4vw, 2.5rem); }
 header, section { margin-bottom: 1.5rem; padding: clamp(1rem, 3vw, 1.75rem); border: 1px solid #46546b; border-radius: .75rem; background: #172235; }
 h1 { font-size: clamp(1.7rem, 6vw, 2.5rem); }
-h1, h2, h3 { line-height: 1.2; }
+h1, h2, h3 { line-height: 1.2; overflow-wrap: anywhere; }
 p, dd, dt { line-height: 1.6; overflow-wrap: anywhere; }
 .phase { color: #a4d5ff; font-weight: 700; }
 article { border-top: 1px solid #46546b; padding-top: 1rem; }
-button { display: block; padding: .8rem 1rem; margin: .75rem 0; max-width: 100%; white-space: normal; border-radius: .4rem; border: 1px solid #75849a; background: #27344a; color: #c1ccdc; }
+button { display: block; padding: .8rem 1rem; margin: .75rem 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; border-radius: .4rem; border: 1px solid #75849a; background: #27344a; color: #c1ccdc; }
 button:disabled { cursor: not-allowed; }
 dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .5rem; }
 dd { margin: 0; }

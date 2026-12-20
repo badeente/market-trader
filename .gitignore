@@ -4,6 +4,8 @@
 !src/market_trader/control_templates/control.html
 !src/market_trader/control_templates/draft_form.html
 !src/market_trader/control_templates/draft_preview.html
+!src/market_trader/control_templates/jobs.html
+!src/market_trader/control_templates/job_controls.html
 *.pyc
 *.xml
 *.iml
