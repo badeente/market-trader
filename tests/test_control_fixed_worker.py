@@ -26,6 +26,7 @@ def test_fixed_training_controller_scrubs_environment_and_preserves_run_link(tmp
     script = r'''
 import json, os, sys
 from market_trader import experiment_jobs as jobs
+jobs.host_lease_root=lambda:jobs._root(jobs.Path(json.loads(sys.argv[1])['work_root'])/'test-host-lease',create=True)
 from market_trader.control_worker import run_once, scrubbed_environment
 native=jobs.subprocess.Popen
 observed=[]
@@ -73,7 +74,7 @@ def test_http_running_cancel_of_fixed_training_fifo_worker(tmp_path, approved_pa
     configuration = dict(approved=True, work_root=str(values['CONTROL_WORK_ROOT']),
                          state_root=str(values['CONTROL_STATE_ROOT']),
                          parent_catalog=[{**entry, 'registry': str(entry['registry'])} for entry in values['CONTROL_PARENT_CATALOG']])
-    script = 'import json,sys; from market_trader.control_worker import run_once; r=run_once(json.loads(sys.argv[1])); print(json.dumps({"status":r["jobs"][0]["status"],"run_id":r["jobs"][0]["run_id"]}))'
+    script = 'import json,sys; from market_trader import experiment_jobs as jobs; jobs.host_lease_root=lambda:jobs._root(jobs.Path(json.loads(sys.argv[1])["work_root"])/"test-host-lease",create=True); from market_trader.control_worker import run_once; r=run_once(json.loads(sys.argv[1])); print(json.dumps({"status":r["jobs"][0]["status"],"run_id":r["jobs"][0]["run_id"]}))'
     writer = None
     with (tmp_path / 'controller.out').open('wb') as stdout, (tmp_path / 'controller.err').open('wb') as stderr:
         owner = subprocess.Popen([TRAINING_PYTHON, '-c', script, json.dumps(configuration)],
@@ -128,7 +129,7 @@ def test_worker_blocks_corrupt_confirmation_without_allocating_run(tmp_path, app
     configuration = dict(approved=True, work_root=str(values['CONTROL_WORK_ROOT']),
                          state_root=str(values['CONTROL_STATE_ROOT']),
                          parent_catalog=[{**entry, 'registry': str(entry['registry'])} for entry in values['CONTROL_PARENT_CATALOG']])
-    script = 'import json,sys; from market_trader.control_worker import run_once; run_once(json.loads(sys.argv[1]))'
+    script = 'import json,sys; from market_trader import experiment_jobs as jobs; jobs.host_lease_root=lambda:jobs._root(jobs.Path(json.loads(sys.argv[1])["work_root"])/"test-host-lease",create=True); from market_trader.control_worker import run_once; run_once(json.loads(sys.argv[1]))'
     finished = subprocess.run([TRAINING_PYTHON, '-c', script, json.dumps(configuration)],
                               cwd=Path(__file__).resolve().parents[1] / 'src',
                               text=True, capture_output=True, timeout=20)

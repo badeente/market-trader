@@ -112,6 +112,14 @@ def api():
     return experiment_jobs
 
 
+@pytest.fixture(autouse=True)
+def isolated_default_host_lease(tmp_path, monkeypatch):
+    """Legacy default-call tests must never acquire the operator's real lease."""
+    jobs = api()
+    root = jobs._root(tmp_path / 'test-default-host-lease', create=True)
+    monkeypatch.setattr(jobs, 'host_lease_root', lambda: root)
+
+
 def payload(tmp_path):
     from market_trader.experiment_config import ExperimentConfig, experiment_config_payload
     return experiment_config_payload(ExperimentConfig(1, 'synthetic', 'lifecycle only', 0,
@@ -924,7 +932,8 @@ raise SystemExit(main())
     print(child.pid, flush=True)
     return child
 jobs.subprocess.Popen = launch
-jobs.work_jobs(Path(sys.argv[1]), total_seconds=25)
+jobs.work_jobs(Path(sys.argv[1]), total_seconds=25,
+               host_lease_root=jobs._root(Path(sys.argv[1]).parent / 'owner-test-host-lease', create=True))
 '''
     controller = subprocess.Popen([sys.executable, '-c', script, str(queue), publication],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)

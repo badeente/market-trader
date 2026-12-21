@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from market_trader import experiment_jobs as jobs
 from market_trader.experiment_config import ExperimentConfig, experiment_config_payload
 root=Path(sys.argv[1]); queue=root/'queue'; runs=root/'runs'
+host=jobs._root(root/'test-host-lease',create=True)
 source=root/'input.fifo'; os.mkfifo(source)
 payload=experiment_config_payload(ExperimentConfig(1,'synthetic FIFO','never fits',0,source,'sha256:'+'0'*64))
 job=jobs.submit_job(queue,runs,payload,budget={'wall_seconds':6,'cpu_seconds':2,'memory_mib':512})
@@ -24,7 +25,7 @@ jobs.subprocess.Popen=observe
 writer=None
 try:
     with ThreadPoolExecutor(max_workers=1) as pool:
-        future=pool.submit(jobs.work_jobs,queue,total_seconds=9)
+        future=pool.submit(jobs.work_jobs,queue,total_seconds=9,host_lease_root=host)
         deadline=time.monotonic()+4
         while time.monotonic()<deadline:
             try:
@@ -38,7 +39,7 @@ try:
         limits=resource.prlimit(children[0].pid,resource.RLIMIT_AS)
         assert limits==(512*1024**2,512*1024**2)
         try:
-            with jobs._lock(jobs.host_lease_root(),'.training.lock',nonblocking=True):
+            with jobs._lock(host,'.training.lock',nonblocking=True):
                 raise AssertionError('live child lost global exclusion')
         except ValueError as exclusion:
             assert 'active' in str(exclusion)
@@ -52,7 +53,7 @@ try:
         try: os.waitpid(children[0].pid,os.WNOHANG)
         except ChildProcessError: pass
         else: raise AssertionError('controller did not exclusively reap')
-        with jobs._lock(jobs.host_lease_root(),'.training.lock',nonblocking=True): pass
+        with jobs._lock(host,'.training.lock',nonblocking=True): pass
         print(json.dumps({'status':final['status'],'linked':True,'leases':2,'memory_bytes':limits[0]}))
 finally:
     if writer is not None: os.close(writer)

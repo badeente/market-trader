@@ -84,7 +84,9 @@ confirmation is needed. Server mappings survive browser loss. `refresh()` uses a
 request sequence token: manual refresh, next-page, cancel and timer refreshes may
 overlap, but only the newest response renders; the 120-poll bound is unchanged. DOM text uses `textContent`,
 not HTML injection. Polling is sequential, bounded to 120 five-second polls per
-explicit refresh session, with finite 15-second requests and manual recovery.
+explicit refresh session, with finite 15-second requests; a hidden page
+suspends polling and a bounded `visibilitychange` handler resumes it once
+(the poll cap is intentionally not reset), otherwise recovery is manual.
 Node harness execution is not desktop/mobile visual browser acceptance.
 
 ## Admission and quotas
@@ -126,9 +128,17 @@ critical section; the browser admission guard and allocation callback run inside
 that existing section. HTTP never opens the queue lock and recursively calls an
 API that would re-acquire it. **HTTP/admission** queue waits are finite (default
 1 second, `QueueBusy`); SQLite setup and in-process waits remain finite (250 ms).
-The **controller and its worker child** (`work_jobs` recovery/poll/settle/transition
-and `_link_run`, worker `read_job`) wait indefinitely (`timeout=None`): an HTTP
-holder can never make them abandon, kill or leave an unsettled running job. If any
+The **controller and its worker child** wait indefinitely (`timeout=None`) only
+for durable state they own: stale recovery, post-reap settlement/transition and
+`_link_run`, and the worker child's own `read_job`. An HTTP holder can never
+make them abandon that state or leave an unsettled running job. **Live child
+monitoring is distinct** (`work_jobs` poll loop): it checks the monotonic
+`min(wall_seconds, total_seconds)` deadline before each read and bounds every
+queue-lock wait to a short slice (≤ 25 ms, never beyond the remaining
+deadline); `QueueBusy` there is finite contention and the loop continues — it
+is never a supervision failure and never an unbounded wait while the child is
+alive. Durable settlement after the owned child has been stopped and reaped may
+still wait on the queue lock. If any
 supervision step still fails, the owned child group is stopped and reaped, the record
 is settled `failed` with the fixed text `worker supervision failed`, and the
 controller raises a sanitized `ValueError` (never a stale `running` record with a
@@ -191,18 +201,30 @@ operator invocation, never an HTTP parameter. Wrong interpreter/optimized Python
 is rejected. The inspected package must be installed separately in that runtime
 before operation; this task did not install/change the training environment.
 
-`main` catches `DraftError` as well as OS/value errors and prints only the fixed
-one-line failure (no traceback/paths). A finite invocation calls native AP5 `work_jobs(max_jobs=1,total_seconds=330)`
-after reconciliation. Its environment is replaced by the fixed minimal HOME,
-PATH, locale, scratch and one-thread/CPU-only variables; no provider credentials,
+`main` sanitizes every ordinary `Exception` subclass (including `DraftError`,
+import, runtime and SQLite failures) to the fixed one-line stderr failure and
+exit 1 (no traceback/paths); `KeyboardInterrupt`, `SystemExit` and other
+`BaseException`s are never caught, and imports that can fail ordinarily are
+inside the guarded scope. A finite invocation calls native AP5 `work_jobs(max_jobs=1,total_seconds=330)`
+after reconciliation. Its environment is replaced by the fixed minimal PATH,
+locale, scratch and one-thread/CPU-only variables; the scrubbed `HOME` is the
+account database home (`pwd.getpwuid(os.getuid()).pw_dir`), never the caller's
+`HOME` environment value; no provider credentials,
 CSRF secret, arbitrary PYTHONPATH or optimizer flags reach the child. AP5 retains
 its existing native limits, cooperative TERM / bounded KILL escalation,
 wait4-owned resource evidence, parent-death SIGKILL and durable pre-publication
 run linkage. Committed verified completions still win over late cancel requests.
 
 All supported AP5 and AP9 controller entry points now acquire one fixed
-`~/.local/state/market-trader/.training.lock`, not only a per-queue lock. Both
-host and queue lease FDs are inherited by the fixed child. The controller closes
+`<account-home>/.local/state/market-trader/.training.lock` — the default root is
+the account database home (`pwd.getpwuid(os.getuid()).pw_dir`), **not** the
+caller's `HOME` environment — so differing `HOME` values for one account still
+share exactly one lease, not only a per-queue lock. Both
+host and queue lease FDs are inherited by the fixed child, whose `cwd` is
+explicitly the trusted current package parent (`Path(__file__).resolve().parent.parent`,
+source `src/` or installed `site-packages/`), never the caller's cwd, so `-m
+market_trader.experiment_job_worker` cannot resolve a caller-chosen shadow
+package. The controller closes
 rather than unlocks them; a surviving child retains exclusion. The child validates
 regular owned single-link inode identity, inherited exclusive fdinfo flock and
 independent contention without acquiring/upgrading its inherited lease. Only the
@@ -291,11 +313,16 @@ concurrently starting controller (fail-closed, operator retry), `_capacity()` wa
 the live work root without the queue lock (vanished entries -> 409, misleading but
 non-damaging), `submit_jobs` still runs full completed-run verification under the
 queue lock and `listing()` issues one read per item (bounded <=100), admission lock
-is held during import so replays can 503, host lease root derives from `$HOME`, the
-controller child inherits the caller cwd, no multi-process (non-thread) race test and
-no arbitrary-instruction/power-loss crash test, and `visibilitychange` resume is not
-implemented. Earlier failed receipts (433/1 and 435/1 broad runs, legacy blockers)
-remain failed receipts. This is not an acceptance statement.
+is held during import so replays can 503, no multi-process (non-thread) race test and
+no arbitrary-instruction/power-loss crash test. Earlier failed receipts (433/1 and
+435/1 broad runs, legacy blockers) remain failed receipts. This is not an acceptance
+statement. Three items formerly listed as retained here have since been corrected
+and are documented in the validation-fix section below: the host lease root no
+longer derives from `$HOME` (it now derives from the account database
+`pwd.getpwuid(os.getuid()).pw_dir`), the controller child no longer inherits the
+caller cwd (its cwd is now explicitly the trusted package parent), and bounded
+`visibilitychange` resume **is** implemented in the served `jobs.js` (single
+resume on becoming visible; the 120-poll cap is intentionally not reset).
 
 Fix-cycle-1 focused receipts (serial, checkout source, `-W error`): Control, 17
 modules (all AP9.3, contract/network/transport/preflight/drafts/web/help):
@@ -303,3 +330,66 @@ modules (all AP9.3, contract/network/transport/preflight/drafts/web/help):
 skips**. Full `tests/test_experiment_jobs.py` (Core): **73 passed**, 77.7 s. Graphify
 code-only refresh: 3225 nodes, 114 communities, exit 0. Legacy file SHA-256
 `e5ef4c7a...e0df9` -> `67f898c5...e020`.
+
+## Validation fixes (2026-12-21 findings) — implementation, not acceptance
+
+Parent-owned planning/tests/review; implementation limited to
+`experiment_jobs.py`, `control_worker.py`, `control_static/jobs.js` and this
+document. The parent-authored regressions ran RED first
+(`acceptance/ap93-findings-20261221T085503Z/red.result.json`: 12 failed, 6
+green controls, retained). **No GREEN claim is made here**; verification is a
+parent gate. Bounded changes implemented:
+
+* **F0 — live-monitoring deadline under queue contention.** The `work_jobs`
+  child-monitoring loop now checks the monotonic `min(wall, total)` deadline
+  before each queue read, waits at most a short slice (≤ 25 ms, also capped by
+  the remaining deadline) for `.queue.lock`, and treats `QueueBusy` as finite
+  contention/continue — never as a supervision failure. Owned `wait4` reaping,
+  the 0.5 s TERM grace, hard KILL escalation, inherited host/queue leases and
+  completed-wins settlement are unchanged. Durable settlement after the child
+  is stopped and reaped may still wait on the queue lock (`timeout=None`); the
+  live loop never does. No new watchdog thread, service, or cap relaxation.
+* **W3 — canonical account lease and scrubbed HOME.** The default host lease
+  root and the controller's scrubbed `HOME` both derive from
+  `pwd.getpwuid(os.getuid()).pw_dir`, not the caller's `HOME` environment, so
+  two `HOME` values for one account share one lease. The Python-only
+  `host_lease_root` override is preserved; no CLI/HTTP override added.
+* **W9 — trusted child cwd.** The fixed child's `cwd` is explicitly
+  `Path(__file__).resolve().parent.parent` (source `src/` or installed
+  `site-packages/`), never the caller's cwd; interpreter, `-m` worker module,
+  env and `pass_fds` are unchanged.
+* **W2 — CLI sanitization.** `control_worker.main` catches every ordinary
+  `Exception` subclass (imports live inside the guarded scope) to the fixed
+  one-line stderr failure + exit 1; `KeyboardInterrupt`/`SystemExit`/other
+  `BaseException`s are never caught.
+* **W1/W10 — served JS.** `rejected` joins the terminal polling set; a generic
+  (non-CSRF) cancel error re-enables the explicit cancel button without
+  automatic retry, refresh, re-key or unbounded polling. CSRF behavior and the
+  120-poll/sequence caps are unchanged.
+* **Queue low2 — latent capacity preflight order.** The legacy 32-queued
+  capacity check now runs before the admission callback inside the same queue
+  lock (after the managed-bridge requirement), so a capacity failure cannot
+  leave a durable external reservation. **Latent prevention only**: with AP9
+  admission capped at two queued jobs the branch is currently unreachable; this
+  is not an active exploit fix.
+
+### Honest limits (retained, not fixable in userspace here)
+
+* **Kernel D-state / unreapable child.** A child stuck in uninterruptible
+  sleep (D-state) cannot be guaranteed to exit or be reaped within any finite
+  wall bound. Ownership is retained: the controller keeps the inherited leases
+  and exclusive reap duty, never signals a reaped PID, and never drops the
+  lease to "free" the host. There is **no universal finite wall-clock
+  guarantee** for settlement in that case; fail-closed retention is the design.
+* **Pinned CPython `_waitpid_lock`.** Owned `wait4` reaping relies on the
+  current pinned CPython's `Popen._waitpid_lock` attribute. Any interpreter
+  runtime upgrade requires re-running the native lifecycle smoke tests
+  (reap ownership, exclusive wait, rusage evidence) against the new runtime
+  before production use; subprocess internals are not rewritten.
+* **Reserved crash / operator triage (read-only, no mutating tool).** If a
+  crash leaves an ambiguous `reserved`/`allocating` intent: freeze new
+  admission, retain the private evidence, verify no worker or controller owns
+  the queue, and do not mutate, delete or retry the ambiguous intent. Recovery
+  requires an explicit, separately reviewed decision; ambiguous allocations
+  remain blocked. No mutating recovery tool exists or is planned in this
+  increment.

@@ -22,7 +22,7 @@
   let suspended = false; // polling stopped only because the page was hidden
   const csrfMessage = 'Sitzung abgelaufen oder Cookie fehlt. Seite neu laden (nicht neu starten): der gespeicherte Schlüssel bleibt erhalten, ein bereits gestarteter Auftrag bleibt bestehen.';
   let sequence = 0; // newest refresh wins; older responses never render
-  const terminal = new Set(['completed', 'failed', 'cancelled', 'timed_out', 'interrupted', 'unresolved']);
+  const terminal = new Set(['completed', 'failed', 'cancelled', 'timed_out', 'interrupted', 'unresolved', 'rejected']);
   const valid = value => value && typeof value === 'object' && value.acknowledged === true &&
     /^draft-[0-9a-f]{32}$/.test(value.draft_id) && /^sha256:[0-9a-f]{64}$/.test(value.review_sha256) &&
     /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.idempotency_key);
@@ -78,8 +78,12 @@
               status.textContent = result.status === 'cancelled' ? 'Wartender Auftrag abgebrochen.' : 'Abbruch angefordert; tatsächlichen Zustand prüfen.';
               await refresh();
             } catch (error) {
-              if (error.code === 'csrf_failed') { status.textContent = error.message; cancel.disabled = false; }
+              if (error.code === 'csrf_failed') { status.textContent = error.message; }
               else status.textContent = 'Abbruchantwort unklar. Status prüfen; ' + error.message;
+              // Re-enable the explicit cancel action after any unclear response;
+              // never retry, refresh or re-key automatically. Caps/guards above
+              // (poll bound, sequence token, csrf handling) stay unchanged.
+              cancel.disabled = false;
             }
           });
           item.appendChild(cancel);

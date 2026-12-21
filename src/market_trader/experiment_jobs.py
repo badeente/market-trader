@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import fcntl
 import os
 from pathlib import Path
+import pwd
 import re
 import resource
 import signal
@@ -26,6 +27,14 @@ _BOUNDS = {'wall_seconds': (1, 900), 'cpu_seconds': (1, 600), 'memory_mib': (256
 _TERMINAL = {'completed', 'failed', 'cancelled', 'timed_out', 'interrupted'}
 _IMMUTABLE = ('job_id', 'registry', 'parent_id', 'budget', 'metadata', 'config_sha256', 'created_at')
 _MAX_RECORD = 131072
+# Trusted parent of this package directory (source src/ or the installed
+# site-packages/): the fixed child's explicit cwd, so `-m market_trader...`
+# can never resolve a caller-chosen shadow package. Not a user choice.
+_PACKAGE_PARENT = str(Path(__file__).resolve().parent.parent)
+# Shortest queue-lock wait slice for live child monitoring; each wait is also
+# bounded by the remaining monotonic deadline. Contended reads raise QueueBusy
+# and are treated as contention, never as supervision failure.
+_LIVE_MONITOR_SLICE = 0.025
 
 
 class QueueBusy(ValueError):
@@ -139,9 +148,12 @@ def _lock(queue, name='.queue.lock', *, nonblocking=False, timeout=1.0):
         if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
                 or info.st_mode & 0o077 or info.st_nlink != 1):
             raise ValueError('unsafe queue lock')
-        # timeout=None is for the controller/worker only: they own long-running
-        # state and must never abandon a child because an HTTP caller holds the
-        # (bounded) lock. HTTP/admission callers keep the finite default.
+        # timeout=None is reserved for controller/worker persistence paths:
+        # post-reap durable settlement, stale recovery and the worker child's
+        # own read/link, where an HTTP holder must never cause abandonment of
+        # an owned record. Live child monitoring never waits here unbounded:
+        # it checks its deadline first and reads with a short bounded slice
+        # (see work_jobs). HTTP/admission callers keep the finite default.
         deadline = None if timeout is None else time.monotonic() + timeout
         while True:
             try:
@@ -269,10 +281,14 @@ def submit_jobs(queue: Path, registry: Path, submissions: list[dict], *,
         records = _list(queue)
         if (queue / '.control-managed').exists() and (admission is None or on_allocated is None):
             raise ValueError('managed queue requires confirmed admission bridge')
-        if admission is not None:
-            admission(records)
+        # Legacy capacity preflight runs before any admission callback can
+        # reserve durable external intent, so a capacity failure never leaves
+        # a reservation behind. Latent prevention only: with AP9 admission
+        # capped at two queued jobs this branch is currently unreachable.
         if sum(r['status'] == 'queued' for r in records) + len(prepared) > 32:
             raise ValueError('queue capacity is 32 queued jobs')
+        if admission is not None:
+            admission(records)
         allocated = []
         try:
             return [_allocate(queue, item, allocated, on_allocated) for item in prepared]
@@ -461,8 +477,15 @@ def _settle_run(record, reason):
 
 
 def host_lease_root():
-    """One fixed host/user lease for every supported AP5/AP9 controller."""
-    return _root(Path.home() / '.local' / 'state' / 'market-trader', create=True)
+    """One fixed host/user lease for every supported AP5/AP9 controller.
+
+    The default root derives from the account database
+    (pwd.getpwuid(os.getuid()).pw_dir), never from the caller's HOME
+    environment, so differing HOME values for one account still share one
+    lease. The Python-only host_lease_root override in work_jobs remains
+    the only isolation escape; no CLI/HTTP path exposes it.
+    """
+    return _root(Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local' / 'state' / 'market-trader', create=True)
 
 
 def validate_lease(fd, path):
@@ -546,15 +569,27 @@ def work_jobs(queue: Path, *, max_jobs: int = 1, total_seconds: int = 900,
             try:
                 process = subprocess.Popen(command, stdin=subprocess.DEVNULL,
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    start_new_session=True, close_fds=True, pass_fds=(worker_fd, host_fd), env=env)
+                    start_new_session=True, close_fds=True, pass_fds=(worker_fd, host_fd), env=env,
+                    cwd=_PACKAGE_PARENT)
+                # Live monitoring must enforce the monotonic min(wall,total)
+                # deadline even when an HTTP caller holds the queue lock: check
+                # the deadline before reading and bound each lock wait to a
+                # short slice of the remaining allowance. QueueBusy here is
+                # finite contention, never a supervision failure. Only the
+                # post-reap settlement below may wait unbounded on the lock.
                 while _poll_owned(process) is None:
-                    current = read_job(queue, record['job_id'], lock_timeout=None)
-                    if current['cancel_requested']:
-                        outcome = 'cancelled'
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        outcome = 'timed_out'
                         _stop_owned(process)
                         break
-                    if time.monotonic() >= deadline:
-                        outcome = 'timed_out'
+                    try:
+                        current = read_job(queue, record['job_id'],
+                                           lock_timeout=min(_LIVE_MONITOR_SLICE, remaining))
+                    except QueueBusy:
+                        continue
+                    if current['cancel_requested']:
+                        outcome = 'cancelled'
                         _stop_owned(process)
                         break
                     time.sleep(0.025)
@@ -587,7 +622,9 @@ def work_jobs(queue: Path, *, max_jobs: int = 1, total_seconds: int = 900,
 
 
 def read_job(queue: Path, job_id: str, *, lock_timeout=1.0) -> dict:
-    """HTTP callers keep the finite wait; controller/worker pass None."""
+    """HTTP callers keep the finite wait; durable controller/worker paths pass
+    None. The live child-monitoring loop passes a short bounded slice and
+    treats QueueBusy as contention, never as a supervision failure."""
     _identifier(job_id)
     queue = _root(queue)
     with _lock(queue, timeout=lock_timeout):

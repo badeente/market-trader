@@ -7,14 +7,17 @@ import argparse
 import json
 import os
 from pathlib import Path
+import pwd
 import sys
 
 TRAINING_PYTHON = '/home/hermes/workspace/.venvs/market-trader-ap3/bin/python'
 
 
 def scrubbed_environment():
+    # HOME is the account database home (same canonical source as the shared
+    # host lease in experiment_jobs.host_lease_root), never the caller HOME.
     return {'PATH': '/usr/bin:/bin', 'LANG': 'C.UTF-8', 'LC_ALL': 'C.UTF-8',
-            'HOME': str(Path.home()), 'TMPDIR': '/home/hermes/.hermes/cache/scratch',
+            'HOME': pwd.getpwuid(os.getuid()).pw_dir, 'TMPDIR': '/home/hermes/.hermes/cache/scratch',
             'OMP_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1',
             'NUMEXPR_NUM_THREADS': '1', 'CUDA_VISIBLE_DEVICES': ''}
 
@@ -57,15 +60,20 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--approval-config', required=True, type=Path)
     args = parser.parse_args(argv)
-    from .control_drafts import DraftError
     try:
+        # Imports that can fail ordinarily live inside the guarded scope, so an
+        # ImportError is sanitized like any other failure rather than crashing.
         from . import experiment_jobs as jobs
         configuration = jobs._read(args.approval_config)
         result = run_once(configuration)
         # Bounded controller metadata only. Never emit raw records/paths.
         print(json.dumps({'processed': result['processed'], 'recovered': len(result['recovered'])}))
         return 0
-    except (OSError, ValueError, TypeError, KeyError, DraftError):
+    except Exception:
+        # Sanitize every ordinary Exception subclass (DraftError, SQLite,
+        # import, runtime and attribute errors) to the fixed one-line failure.
+        # KeyboardInterrupt, SystemExit and other BaseExceptions are deliberately
+        # never caught, so process-control semantics survive.
         print('Worker not started or unresolved; explicit review required.', file=sys.stderr)
         return 1
 
