@@ -283,11 +283,16 @@ class JobControl:
                 elapsed = max(0.0, (end - stamps['started_at']).total_seconds())
         except (ValueError, KeyError, TypeError, OverflowError):
             return self._public(row)
+        result = None
+        if (self.policy.get('CONTROL_STAGE') == 'AP9.4'
+                and record.get('status') == 'completed' and record.get('run_id')):
+            # Public reference only; availability and integrity are decided by the result route.
+            result = {'comparison_url': '/control/api/v1/jobs/' + record['job_id'] + '/result'}
         return dict(submission_id=row[0], job_id=record['job_id'], status=record['status'],
                     created_at=record['created_at'], started_at=record['started_at'],
                     finished_at=record['finished_at'], cancel_requested=record['cancel_requested'],
                     budget=dict(BUDGET), cpu_seconds=cpu, elapsed_seconds=elapsed,
-                    result=None)
+                    result=result)
 
     def _copy_parent(self, entry):
         from .control_web import _bounded_parent

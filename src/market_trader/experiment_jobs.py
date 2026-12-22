@@ -177,7 +177,7 @@ def _identifier(job_id):
     return job_id
 
 
-def _read_job(queue, job_id, *, verify_run=True):
+def _read_job(queue, job_id, *, verify_run=True, resolve_source=True):
     directory = _private(queue / _identifier(job_id))
     record = _read(directory / 'job.json')
     submitted = _read(directory / 'submission.json')
@@ -189,7 +189,7 @@ def _read_job(queue, job_id, *, verify_run=True):
         raise ValueError('job immutable submission mismatch')
     if registry_api._digest(_bounded(config)) != record.get('config_sha256'):
         raise ValueError('config snapshot digest mismatch')
-    experiment_config_from_payload(config)
+    experiment_config_from_payload(config, resolve_source=resolve_source)
     if record.get('status') not in _TERMINAL | {'queued', 'running'}:
         raise ValueError('unknown job status')
     if _budget(record.get('budget')) != record['budget']:
@@ -631,8 +631,9 @@ def read_job(queue: Path, job_id: str, *, lock_timeout=1.0) -> dict:
         return _read_job(queue, job_id)
 
 
-def read_job_metadata(queue: Path, job_id: str) -> dict:
+def read_job_metadata(queue: Path, job_id: str, *, resolve_source: bool = True) -> dict:
     """Bounded snapshot integrity only; no completed-run/artifact traversal."""
     queue = _root(queue)
     with _lock(queue):
-        return _read_job(queue, _identifier(job_id), verify_run=False)
+        return _read_job(queue, _identifier(job_id), verify_run=False,
+                         resolve_source=resolve_source)

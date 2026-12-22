@@ -1,5 +1,30 @@
 # AP9 – MLP-Experimente im Browser
 
+## Vorrangige Fortschreibung — 22. Dezember 2026
+
+Andreas hat die offenen lokalen AP9.4-Abnahmepunkte beauftragt
+(`1584894596716961843`). Reparierter Ergebnis-/HTTP-Stand frisch seriell geprüft:
+Core2679 bestanden/61 Skips, Control3205 bestanden/26 Skips, je148 bestandene
+Subtests, Exit0; alle Pflichtmodule ungeskippt.299 Eingaben/14 Prüfhelfer identisch,
+unabhängiges Quell-/Gatereview ohne offene Befunde. Frisches privates Offline-Wheel
+mit77 bytegleichen Appdateien; tatsächlicher Browser1440/390/320 mit exakter
+Owner-/Bridge-/Node-Bindung an Paket-, Installations- und Quellbytes.
+
+Die lokale Abschlussbilanz ist erst mit positivem Dokumentationsreview und
+finalem Integritätsreceipt wirksam: `closure-review.json`/`closure.json` unter
+`acceptance/ap94-final-20261222T112727Z/`. Einzelheiten und Grenzen: `AP9_STATUS.md`.
+Optionale Web-/Trainings-/NumPy-Skips sind keine Trainingsabnahme. Keine persönlichen
+VPN-/Handytests, kein neuer Forschungsfit, Deploy, Commit/Push oder Dauerworker.
+AP9.5/AP9.6 bleiben separate, nicht beauftragte Schritte.
+
+**Aktuelle Netzfreigabe:** genehmigtes Heimnetz10.10.1.0/24 **plus** VPN10.6.0.0/24,
+keine weiteren Netze und kein implizites localhost. Viewer bleibt read-only und
+unverändert; Port8087 ist geschlossen. Die folgenden ursprünglichen VPN-only-
+Planungsentscheidungen und älteren AP9.4-Sperr-/Grünnotizen sind historisch und
+werden durch diese Fortschreibung nicht als aktuelle Deployfreigabe ausgelegt.
+
+---
+
 **Status:** Planungsentwurf, 8. Dezember 2026. Andreas hat die Erstellung dieses Plans in Discord `1579912987966312469` angefragt, nicht dessen Umsetzung freigegeben. Keine neue Trainings-, Infrastruktur-, Git- oder Deployment-Freigabe entsteht durch dieses Dokument.
 
 **Fortschreibung — 11. Dezember 2026:** Andreas hat anschließend ausdrücklich AP9.0 beauftragt (`1580873825766215683`). Dieser Vertrags-/Testvorbereitungsschritt ist lokal abgeschlossen: [AP9_CONTROL_CONTRACT.md](AP9_CONTROL_CONTRACT.md), maschinenlesbare Matrix `specs/ap9_control_acceptance.json`, ausführbare Prerequisite-/HTTP-Vertragstests und [AP9_STATUS.md](AP9_STATUS.md). 92 fokussierte Tests bestanden, 16 zukünftige HTTP-Fälle ausdrücklich übersprungen; unabhängiges Vertragsreview ohne Blocker. Das ist keine Implementierung/Freigabe von AP9.1, kein neuer Dienst, kein Training oder Deployment und kein Git-Abschluss. Der obige Planungsstatus beschreibt den ursprünglichen Auftrag vom 8. Dezember.
@@ -179,6 +204,26 @@ Lieferung: idempotente Übergabe an vorhandene Queue, separater beaufsichtigter 
 
 ### AP9.4 – Ergebnis direkt im Workflow vergleichen
 
+**Aktuell gesperrt (22. Dezember,07:08 UTC):** Zusätzliche Produktbefunde und
+Pfadrandfall korrigiert, aber Nachweisbindung Browser→exaktes Wheel/Anwendungsinventar
+im Abschlussgate unzureichend (`AP94-C2-E1`). Nach zwei Korrektur-/Reviewrunden
+keine automatische weitere Reparatur. Breiter Fokus217 bestanden/2 HTTP409-Fehler
+bleibt FAIL; neue Vollsuiten/Paket/Browser fehlen. Nachfolgende Gatebilanz ist
+historisch für Vor-Reviewbytes, keine aktuelle Gesamtabnahme.
+
+**Lokal technisch geprüft, Abschlussstand 22. Dezember 2026.** Direkter Ergebnislink,
+begrenzte verifizierte Referenz-/Variantenprojektion, vollständige Kennzahlen,
+Monatswerte, gemeinsame Kurvenachsen und chronologische Beispiele implementiert.
+Unabhängige Reviews, finale serielle Suiten (Core2647/60 Skips; Control3162/26 Skips;
+je148 Subtests) und installiertes Paket mit77 bytegleichen Appdateien geprüft.
+Browser1440/390/320 mit tatsächlichem HTTP→DOM/SVG-Abgleich; ausschließlich
+synthetische, beendete Loopbackfixture, kein echter VPN-/Gerätenachweis.
+Code/Testbytes am 22. Dezember unverändert gegenüber den erfolgreichen Läufen vom
+21. Dezember; Abschlussdokumente separat geprüft. Details: [AP9_STATUS.md](AP9_STATUS.md)
+und [AP9_RESULT_COMPARISON.md](AP9_RESULT_COMPARISON.md). Noch kein Commit/Push,
+kein dauerhafter Control-/Worker-Dienst, Deploy oder echter Fit. AP9.5/AP9.6 bleiben
+separate Freigabe- und Abnahmeschritte.
+
 Lieferung: abgeschlossener Job führt ohne manuelle Reportkopie zur Referenz-/Variantenansicht. Neue freigegebene Arbeits-Runs über geprüfte Projektionen zugänglich machen; kein beliebiger Registrypfad aus HTTP. Ergebnis-Karten, Verlustkurven beider Modelle, gemeinsame Equity/Drawdown, monatliche Werte und konkrete chronologische Beispiele nach dem akzeptierten Vergleichsmuster.
 
 **Abnahme:** Parameter-Diff und Vergleichsbasis sind immer sichtbar. Alle dargestellten Zahlen stimmen mit geprüften gespeicherten Artefakten überein. Fehler-/Abbruchläufe sind sichtbar, aber keine gültigen Vergleichskandidaten. Inkompatible Signaturen werden nicht als fairer Modellvergleich dargestellt.
@@ -187,7 +232,7 @@ Lieferung: abgeschlossener Job führt ohne manuelle Reportkopie zur Referenz-/Va
 
 Lieferung: unabhängige Sicherheits-/Logikprüfung, passende Vollsuiten mit/ohne Trainingsframework, separat installiertes Paket, vollständiger Browserablauf mit synthetischen Jobs und freigegebenen gespeicherten Artefakten. Bei gesonderter Ressourcenfreigabe ein realer begrenzter Referenz-/Variantenvergleich. Anschließend erst separat autorisiertes internes Deployment mit Backup/Rollback.
 
-**Abnahme:** Auf dem tatsächlich bereitgestellten System funktionieren VPN verbinden → Variante → Bestätigung → Job → Ergebnis sowie Abbruch, Neuladen und Fehlerszenarien bei Desktop/390/320 Pixel. Tabellen, Kurven und Status sind daten-/DOM-abgeglichen und visuell geprüft. Alte Berichte/Studien und Serving-Umgebung bleiben erhalten; die VPN-only-Regel gilt auch für neue Dienste. Der zweite LAN-Host muss abgewiesen werden, kein positiver LAN-Test. Positiven Zugriff und Bedienbarkeit über einen tatsächlichen VPN-/Handyweg gesondert bestätigen; kein bloßer Policy-Mock als Ersatz.
+**Abnahme:** Auf dem tatsächlich bereitgestellten System funktionieren VPN verbinden → Variante → Bestätigung → Job → Ergebnis sowie Abbruch, Neuladen und Fehlerszenarien bei Desktop/390/320 Pixel. Tabellen, Kurven und Status sind daten-/DOM-abgeglichen und visuell geprüft. Alte Berichte/Studien und Serving-Umgebung bleiben erhalten; die zuletzt ausdrücklich genehmigte Regel **Heimnetz `10.10.1.0/24` plus VPN `10.6.0.0/24`** gilt auch für neue Dienste. Der genehmigte zweite Heimnetzhost ist positiv zu prüfen, andere Netze bleiben abgewiesen. Positiven Zugriff und Bedienbarkeit über einen tatsächlichen VPN-/Handyweg gesondert bestätigen; kein bloßer Policy-Mock als Ersatz.
 
 Vorgeschlagenes reales Abnahmebudget: höchstens zwei neue MLP-Fits mit den oben genannten Grenzen, zuzüglich der zwei üblichen Ridge-Kontrollen. Alle übrigen Lebenszyklus-/Sicherheitsprüfungen synthetisch oder auf vorhandenen Artefakten; kein zusätzlicher Trainings-Replay ohne neue Freigabe. Fehlgeschlagene Versuche verbrauchen ihren Slot und werden nicht automatisch ersetzt.
 

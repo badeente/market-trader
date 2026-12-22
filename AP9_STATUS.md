@@ -1,5 +1,167 @@
 # AP9 — aktueller Lieferstand
 
+## Vorrangige Abschlussbilanz — 22. Dezember 2026: AP9.4 lokal technisch geprüft
+
+Andreas hat die restlichen Abnahmeschritte ausdrücklich beauftragt
+(`1584894596716961843`). Frische, **seriell ausgeführte** Gesamtgates auf dem
+reparierten Ergebnis-/HTTP-Stand sind abgeschlossen:
+
+- Core: **2679 bestanden / 61 Skips**, Control: **3205 bestanden / 26 Skips**;
+  jeweils **148 bestandene Subtests**, echte Exitcodes0, keine Fehler/Timeouts.
+  Alle Pflichtmodule vorhanden und ungeskippt. Core hat keine optionalen
+  Web-/Trainingsabhängigkeiten; Control hat die Webabhängigkeiten, aber ebenfalls
+  kein Torch. Optionale Trainings-/NumPy-Skips sind keine Trainingsabnahme.
+- Alle **299 vollständigen Quell-/Testeingaben** und **14 privaten/externen
+  Prüfhelfer** blieben während der Gesamtgates unverändert. Unabhängiges
+  Codex-Quell-/Gatereview `review-v3.json` ohne offene Befunde;14 getrennte
+  Hilfsprüfmethoden bestanden. Diese Zählungen nicht zu den Vollsuiten addieren.
+- Frisches offline gebautes, privat und nicht editierbar installiertes Wheel:
+  **77 Anwendungsdateien** stimmen mit Quelle und Installation überein;
+  sechs synthetische native Lifecycleprüfungen erfolgreich.
+- Tatsächlich ausgeführter installierter Browser bei **1440/390/320 px**:
+  HTTP→DOM/SVG-Zahlen, Monats-/Beispieltabellen, gemeinsame Kurvenachsen,
+  Auswahl/Joblinks, Reload/Fehlerrückkehr, Inkompatibilitätswarnung und
+  **fehlendes Feld gegenüber JSON-null** geprüft;19 Screenshots erhalten.
+  Mobil bleiben breite Tabellen/Kurven bewusst lokal scrollbar.
+- `AP94-C2-E1` ist nicht nur durch eine nachträgliche Paketprüfung geschlossen:
+  unabhängige Vorher-/Nachheraufnahmen in Owner und installiertem Bridgeprozess
+  binden vollständiges Quellinventar, reale Wheel-/Installationsbytes,
+  tatsächlichen Modulursprung und frische Ausführungs-ID. Node bindet die
+  tatsächlich gelesenen Ready-Dateibytes; der Finalizer prüft diese Verknüpfungen
+  erneut. Veraltete/veränderte Belege werden in den Negativtests abgewiesen.
+- Synthetisches Loopbackfixture beendet,0 Kanäle/Dispatcherworker/Requests,
+  Listener geschlossen. Viewer weiter gesund mit ursprünglichem MainPID385472,
+  unveränderter Startzeit und17 bytegleichen Berichten; Port8087 geschlossen.
+
+Private Originalnachweise: `acceptance/ap94-final-20261222T112727Z/`.
+`pre-docs.json` prüft die ausgeführten Gates und Liveintegrität vor dieser
+Dokumentationsänderung. Diese Abschlussbilanz wird **erst mit positivem
+`closure-review.json` und anschließendem `closure.json` wirksam**; der finale
+Aufruf verlangt das separate Dokumentationsreview. Nur die fünf benannten
+Abschlussdokumente dürfen vom ausgeführten Inventar abweichen; keine Verhaltensänderung.
+
+Der zusätzliche private Runnerfehler `AP94-FINAL-L1` wurde vor den teuren Läufen
+im Review erkannt, durch einen echten Kindprozess RED/GREEN geprüft und minimal
+repariert: der sanitiserte Prozesskontext übergibt den aufgelösten Checkoutpfad,
+nicht beliebige Elternvariablen. Das ursprüngliche FAIL-Review bleibt erhalten.
+Auch alle historischen Vollsuiten-/HTTP409-FAILs bleiben FAIL. Der deterministische
+Vorfahrenmechanismus ist repariert; damalige konkrete Verursacher bleiben unbewiesen.
+
+**Grenzen:** rein lokale technische Abnahme, kein echter Forschungsfit, kein Deploy,
+kein Commit/Push, kein neuer dauerhafter Control-/Workerbetrieb und keine persönliche
+Handy-/VPN-Abnahme. Der read-only Viewer bleibt getrennt; erlaubte tatsächliche
+Socketnetze sind weiterhin ausschließlich Heimnetz10.10.1.0/24 und VPN10.6.0.0/24.
+Same-UID ist keine Sandbox; die dokumentierten Kernel-D-State- und begrenzten
+Chromium-Reapnachweisgrenzen bleiben bestehen. AP9.5/AP9.6 sind nicht beauftragt.
+
+**Historischer Verlauf:** Alle folgenden früheren Stand-/Sperr- und Grünabschnitte
+beschreiben ihre damaligen Bytes und Nachweise. Sie ersetzen weder diese neue
+Bilanz noch die erforderlichen positiven Abschlussreceipts.
+
+---
+
+## Nachtrag22. Dezember 2026: enger HTTP409-Vorfahrenfix lokal geprüft, nicht ausgerollt
+
+Nach Diagnose (`1584831574812270703`) hat Andreas die gezielte Korrektur ausdrücklich
+freigegeben (`1584835822916608034`). `_ParentReader` und `_SnapshotReader` prüfen
+Verzeichnisse **oberhalb** der konfigurierten Registry jetzt auf stabile FD-/Pfadidentität
+(Device/Inode, vollständiger Modus und UID), statt fremde Geschwisteraktivität über
+Verzeichniszeitstempel/Linkzahl als Artefaktänderung zu behandeln. Die Registry selbst,
+Runs, Artefaktverzeichnisse und Dateien behalten vollständige Generationserfassung,
+Inventar-, Hash-/Pin-, No-follow-, Rechte- und abschließende Identitätsprüfungen.
+Keine automatische Wiederholung oder Änderung der Einreichungs-/Workerbudgets.
+
+Parent-RED:6 erwartete Fehler/10 strenge Kontrollen; anschließend25 Fälle grün
+inklusive aller9 HTTP-Fälle, dann2 zusätzliche Symlinkkontrollen grün. Unabhängiges
+Codex-Review des exakten Vier-Dateien-Deltas ohne Sicherheits-/Logik-/Umfangsbefunde.
+Abschließende **serielle, gezielte** Regressionen auf identischen299 Eingaben:
+**Core65 bestanden, Control198 bestanden**, jeweils Exit0, keine Fehler/Skips,
+alle ausgewählten Module vorhanden. Überlappende Zwischenzählungen nicht addieren.
+Keine vollständigen Projektsuiten oder installierte Paket-/Browserabnahme daraus ableiten.
+
+Nachweise: `acceptance/ap94-ancestor-fix-20261222T073320Z/`; vorausgehende Diagnose
+`acceptance/ap94-http-diagnosis-20261222T071617Z/`. Der deterministische Auslöser
+ist repariert; die konkreten Verursacher der zwei historischen Ablehnungen bleiben
+mangels damaliger innerer Stat-/Fehlerprotokolle unbewiesen. Alte FAILs bleiben FAIL.
+
+Nur Quellstand und Regressionstests geändert, kein Deploy/Commit/Push/Dienstneustart
+und kein echter Fit. Viewer und17 Berichte bleiben unverändert, Port8087 geschlossen.
+**AP9.4 insgesamt bleibt offen:** Die separate Browserausführungs-/Paketidentitätsbindung
+(`AP94-C2-E1`) und frische vollständige Gesamtgates sind durch diesen engen Auftrag
+weder repariert noch abgenommen. Der folgende07:08-Stand ist historische Vor-Fixbilanz.
+
+
+**Vorrangiger Stand22. Dezember 2026,07:08 UTC: Abschluss gesperrt.** Die vier
+zusätzlichen Produktbefunde und der anschließende `//`-Pfadrandfall sind implementiert;
+das jüngste unabhängige Review meldet keine offenen Produkt-/Sicherheitsbefunde,
+aber einen **Blocker in der geplanten Nachweisbindung**: Browserausführung ist noch
+nicht an exakt das geprüfte Wheel-/Anwendungsinventar gebunden (`AP94-C2-E1`).
+Nach zwei Korrektur-/Reviewrunden wird nicht automatisch weitergepatcht.
+
+Aktuelle Tests: vier Reviewbereiche zuerst14 Fehler/2 Kontrollen; erste Korrekturauswahl
+168 bestanden/1 verbleibender Quellpfadfehler, danach ebenfalls behoben. Breitere
+Auswahl217 bestanden/**2 HTTP409-Einreichungsfehler**, weiter FAIL; historische Ursache
+nicht bewiesen. Ein separater kontrollierter Test zeigt Ablehnung bei Änderung eines
+geteilten Vorfahrenverzeichnisses, identifiziert aber nicht die historischen Verursacher.
+Der letzte `//`-Randfall wurde RED1/7 Kontrollen, GREEN8 geprüft (je16 abgewählt).
+Ein zeitbegrenzter und ein durch Transportabbruch unvollständiger Fokusversuch bleiben
+separat erhalten. **Keine neuen Vollsuiten, kein neues Paket und kein Browserlauf auf
+den aktuellen Produktbytes abgeschlossen.** Frühere grüne Belege unten gelten nur für
+den Vor-Reviewstand; keine aktuelle Gesamtfreigabe. Kein Deploy/Commit/Push.
+
+## AP9.4 — Ergebnisansicht lokal technisch geprüft — 22. Dezember 2026
+
+Implementiert auf AP9.3-Fixcommit `dbb8ece`, weiterhin **uncommitted und nicht
+ausgerollt**. Abgeschlossene Jobs führen direkt zum geprüften Referenz-/Variantenvergleich:
+Parameter-/Bedingungs-/Metadatendifferenzen, Prognose- und Handelskennzahlen,
+Monatswerte, gemeinsame Equity-/Drawdown-/Verlustachsen und chronologische Beispiele.
+Dauerhafte Toolbar, Auswahl/Paginierung, Reload und direkte Joblinks sind vorhanden.
+Inkompatible Signaturen warnen, ohne Gewinner oder Rangfolge.
+
+Begrenzte descriptor-relative Artefaktaufnahmen prüfen beide Ergebnisgenerationen
+und genehmigte Elternpins erneut; keine Legacy-Dateileser, Quell-CSV oder Modelllade-
+operation im Ergebnisrequest. Frameworkfreie Viewer-Standardprojektion bleibt erhalten.
+
+**Ausgeführte Gates:**
+- Finale Suiten vom 21. Dezember, am 22. Dezember gegen die exakten aktuellen
+  Anwendungs-/Testbytes und Original-Logs/JUnit erneut verifiziert:
+  Core **2647 bestanden / 60 Skips**, Control **3162 bestanden / 26 Skips**,
+  jeweils **148 bestandene Subtests**, echte Exitcodes0 und keine Fehler.
+  296 vollständige Eingaben waren während beider Läufe unverändert; nachfolgend
+  ausschließlich diese separat geprüften Abschlussdokumente geändert.
+- Alle Pflichtmodule einschließlich AP9.4 und Control in der Controlumgebung
+  vorhanden und ungeskippt. Beide Umgebungen ohne Torch; Core zusätzlich ohne
+  optionale Webabhängigkeiten. Die Trainingsskips sind keine Trainingsabnahme.
+- Unabhängiges Codex-Quellreview und anschließendes FD-Test-Delta-Review ohne
+  Blocker. Am 22. Dezember zusätzlich die aktuelle AP9.4-Fokussuite erneut
+  ausgeführt: **52 bestanden, keine Skips**. Überlappende Zählungen nicht addieren.
+- Offline installiertes Wheel: **77 Anwendungsdateien** stimmen vollständig mit
+  Source und privater Installation überein. Installierter Browser bei1440/390/320:
+  tatsächliche HTTP→DOM/SVG-Kennzahlen, Monats-/Beispieltabellen, Auswahl/Joblinks,
+  Reload, Fehlerrückkehr und Warnungen geprüft. Tabellen und Kurven scrollen auf
+  dem Handy lokal; nicht alle Spalten liegen gleichzeitig im sichtbaren Ausschnitt.
+  Synthetisches Loopbackfixture beendet,0 Kanäle/Worker/Requests und Port geschlossen.
+  **Kein echter VPN-/Gerätenachweis und keine persönliche Nutzerabnahme.**
+
+Fehlversuche bleiben erhalten: historische Control-Suite mit fünf Fehlern;
+Browser-Harnessfehler; erster neuer Volllauf mit einem ungeeigneten globalen
+FD-Zähler22→19. Letzterer wurde durch Prüfung der tatsächlich geöffneten Reader-FDs
+mit EBADF-Negativkontrolle ersetzt, ohne Produktänderung oder Skip. Beide vollständigen
+Suiten wurden danach erfolgreich neu ausgeführt; keine Flakinessbehauptung.
+
+Nachweise: `acceptance/ap94-resume-20261221T130453Z/final2-20261221T150657Z/`;
+Abschlussprüfung `acceptance/ap94-close-20261222/`. Die ursprüngliche rohe
+systemd-Stringgleichheit scheiterte am zurückgesetzten ExecStart-Buchführungsblock
+(`start_time=[n/a]`, `pid=0`). Separat verifiziert: gleicher MainPID385472,
+gleicher ursprünglicher Startzeitpunkt, unveränderte Konfiguration und tatsächliche
+Prozessargumente, Viewer gesund,17 Berichte bytegleich. Keine Ursache des
+Buchführungsresets behauptet und keine Dienständerung vorgenommen.
+
+**Nicht enthalten:** echte Fits, reservierte CSV-Zugriffe, Dienst-/VPN-/Routeränderungen,
+Deployment, Commit oder Push. Port8087 bleibt geschlossen. AP9.5-Rollout und AP9.6-
+persönliche Workflowabnahme benötigen eigene Freigaben; ältere datierte Abschnitte
+unten bleiben historische Zustände und ersetzen diesen Stand nicht.
+
 ## AP9.3 — begrenzter Start, Status und Abbruch — technisch abgenommen, echter Heimnetztest bestanden — 20. Dezember 2026
 
 **Stand:** Umsetzung abgeschlossen, unabhängig geprüft, vollständige Suiten, installiertes

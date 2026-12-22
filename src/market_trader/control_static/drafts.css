@@ -11,3 +11,26 @@ a { color: #a4d5ff; overflow-wrap: anywhere; }
 #jobs-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 0 .75rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 #jobs-list li button { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 #job-status { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+/* AP94-RESULT: result cards and tables must wrap unbroken ids at 320 px, never widen the page. */
+#ap94-results { min-width: 0; max-width: 100%; }
+.ap94-result { min-width: 0; max-width: 100%; overflow-wrap: anywhere; border: 1px solid #33415c; border-radius: .5rem; padding: .75rem; margin-top: .75rem; }
+.ap94-card { min-width: 0; max-width: 100%; overflow-wrap: anywhere; margin-top: .75rem; }
+.ap94-table-wrap { min-width: 0; max-width: 100%; overflow-x: auto; margin: .6rem 0; }
+.ap94-table { border-collapse: collapse; width: 100%; min-width: 26rem; }
+.ap94-table th, .ap94-table td { border: 1px solid #33415c; padding: .4rem .6rem; text-align: left; white-space: normal; word-break: normal; overflow-wrap: normal; }
+.ap94-diffs { min-width: 0; max-width: 100%; margin-top: .5rem; }
+.ap94-warning { border-left: 3px solid #f59e0b; padding-left: .6rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.ap94-basis { border-left: 3px solid #a4d5ff; padding-left: .6rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.ap94-note { color: #9fb0c8; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.ap94-error { border-left: 3px solid #ef4444; padding-left: .6rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.ap94-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; min-width: 0; max-width: 100%; }
+.ap94-toolbar label { flex-basis: 100%; }
+.ap94-toolbar select { min-width: 0; max-width: 100%; width: 100%; }
+.ap94-content, .ap94-chart { min-width: 0; max-width: 100%; }
+.ap94-chart-scroll { min-width: 0; max-width: 100%; overflow-x: auto; margin: .5rem 0; border: 1px solid #33415c; }
+.ap94-chart-scroll svg { display: block; width: 640px; height: 220px; max-width: none; }
+.ap94-chart-scroll text { fill: #cbd5e1; font-size: 14px; }
+.ap94-legend { display: flex; flex-wrap: wrap; gap: .5rem 1.5rem; padding-left: 1.5rem; }
+.ap94-ref { color: #a4d5ff; }
+.ap94-var { color: #ffb86b; }
+#jobs-list a { overflow-wrap: anywhere; }

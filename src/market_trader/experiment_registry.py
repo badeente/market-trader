@@ -294,22 +294,22 @@ def _differences(left, right, prefix=""):
     return [{"field": prefix, "left": left, "right": right}]
 
 
-def compare_runs(root: Path, left_id: str, right_id: str) -> dict:
-    """Compare verified completed runs; signatures define comparable conditions.
+def _compare_verified_records(left, left_config, right, right_config):
+    """Pure post-load comparison of two already-verified run records.
 
+    No filesystem access, no identifier arguments: the reported IDs come from the
+    verified record IDs themselves. Signatures define comparable conditions.
     Differences use recursive dotted field paths with explicit missing markers.
     Names/hypotheses are separated from model/config parameters. Compatibility
     is not an endorsement or a claim of statistical significance.
     """
-    left, left_config = _verified_record(root, left_id)
-    right, right_config = _verified_record(root, right_id)
     if left.get("status") != "completed" or right.get("status") != "completed":
         raise ValueError("comparison requires two completed runs")
     differences = _differences(left["summary"]["comparison_signature"], right["summary"]["comparison_signature"])
     config_differences = _differences(left_config, right_config)
     metadata = {"name", "hypothesis"}
     return {
-        "left_id": left_id, "right_id": right_id, "compatible": not differences,
+        "left_id": left["run_id"], "right_id": right["run_id"], "compatible": not differences,
         "reason": ("equal comparison_signature; comparable conditions" if not differences
                    else "different comparison_signature; conditions are not directly comparable"),
         "comparison_differences": differences, "config_differences": config_differences,
@@ -317,3 +317,10 @@ def compare_runs(root: Path, left_id: str, right_id: str) -> dict:
         "parameter_differences": [d for d in config_differences if d["field"].split(".")[0] not in metadata],
         "left_summary": left["summary"], "right_summary": right["summary"],
     }
+
+
+def compare_runs(root: Path, left_id: str, right_id: str) -> dict:
+    """Compare verified completed runs; delegates to the pure record comparison."""
+    left, left_config = _verified_record(root, left_id)
+    right, right_config = _verified_record(root, right_id)
+    return _compare_verified_records(left, left_config, right, right_config)

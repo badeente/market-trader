@@ -118,7 +118,7 @@ def _decimal(value, label, *, positive=False):
     return result
 
 
-def _parse(body, base, *, snapshot=False):
+def _parse(body, base, *, snapshot=False, resolve_source=True):
     if not isinstance(body, dict):
         raise ValueError('experiment must be a table')
     version = body.get('version')
@@ -188,8 +188,30 @@ def _parse(body, base, *, snapshot=False):
         raise ValueError('AP3 mlp requires lookback 8, horizon 2 and SMA 4/8')
     if version == 4 and (lookback, horizon, fast, slow) != (8, 2, 4, 8):
         raise ValueError('AP7 cnn requires lookback 8, horizon 2 and SMA 4/8')
+    source_path = base / body['source_csv']
+    if not resolve_source:
+        # Lexical-only validation: reject non-canonical spellings without filesystem access.
+        raw = body['source_csv']
+        # 1. Reject embedded NUL bytes (would break C-level path operations).
+        if '\x00' in raw:
+            raise ValueError('snapshot source_csv must not contain NUL bytes')
+        # 2. Require a single-root POSIX path: POSIX reserves a '//' prefix,
+        #    which Path preserves lexically here but Path.resolve()/realpath
+        #    collapses in the default resolving API. Reject, never normalize.
+        if raw.startswith('//'):
+            raise ValueError(f'snapshot source_csv must use a single-root POSIX path, got {raw!r}')
+        # 3. Reject relative paths and '..' parent-directory references (Path does not collapse '..').
+        if not source_path.is_absolute():
+            raise ValueError('snapshot source_csv must be absolute')
+        if '..' in source_path.parts:
+            raise ValueError('snapshot source_csv must not contain parent-directory references')
+        # 4. Verify canonical spelling: str(Path(p)) == p catches redundant slashes, .components, etc.
+        if str(source_path) != raw:
+            raise ValueError(f'snapshot source_csv must be canonically spelled, got {raw!r}')
+    else:
+        source_path = source_path.resolve()
     return ExperimentConfig(version, body['name'], body['hypothesis'], seed,
-                            (base / body['source_csv']).resolve(), checksum,
+                            source_path, checksum,
                             lookback, horizon, _decimal(strategy.get('entry_threshold', '0'), 'entry_threshold'),
                             fast, slow, **costs, model_kind=kind,
                             model_settings=model if version in (3, 4) else None)
@@ -226,11 +248,16 @@ def experiment_config_payload(config: ExperimentConfig) -> dict:
     return payload
 
 
-def experiment_config_from_payload(body: dict) -> ExperimentConfig:
-    """Load a canonical snapshot without silently resolving relative paths/defaults."""
+def experiment_config_from_payload(body: dict, *, resolve_source: bool = True) -> ExperimentConfig:
+    """Load a canonical snapshot without silently resolving relative paths/defaults.
+
+    ``resolve_source=False`` validates the absolute source path lexically only
+    (no resolve/stat/lstat); used by AP9.4 display projections over captured
+    artifacts so no filesystem pathname lookup touches the original input mount.
+    """
     if not isinstance(body, dict) or not isinstance(body.get('source_csv'), str) or not Path(body['source_csv']).is_absolute():
         raise ValueError('snapshot source_csv must be absolute')
-    config = _parse(body, Path('/'), snapshot=True)
+    config = _parse(body, Path('/'), snapshot=True, resolve_source=resolve_source)
     if experiment_config_payload(config) != body:
         raise ValueError('snapshot must contain the complete canonical configuration')
     return config

@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gespeicherte Vorschau · {{ 'AP9.3' if jobs_enabled else 'AP9.2' }}</title>
+<title>Gespeicherte Vorschau · {{ 'AP9.4' if results_enabled else ('AP9.3' if jobs_enabled else 'AP9.2') }}</title>
 {% if jobs_enabled %}<meta name="csrf-token" content="{{ csrf_token() }}"><script src="{{ url_for('static', filename='jobs.js') }}" defer></script>{% endif %}
 <link rel="stylesheet" href="{{ url_for('static', filename='control.css') }}">
 <link rel="stylesheet" href="{{ url_for('static', filename='drafts.css') }}">
 </head><body><main>
-<header><p class="phase">{{ 'AP9.3' if jobs_enabled else 'AP9.2' }} · Unveränderliche Vorschau</p><h1>{{ draft.name }}</h1><p>{{ draft.hypothesis }}</p>
-<p>{{ draft.warning }}</p>{% if jobs_enabled %}<p>AP9.3 · Aufnahme in die Queue startet keinen Worker. Ausführung verlangt separate Freigabe.</p>{% else %}<p>Kein Training, kein Worker, kein Auftrag.</p>{% endif %}</header>
+<header><p class="phase">{{ 'AP9.4' if results_enabled else ('AP9.3' if jobs_enabled else 'AP9.2') }} · Unveränderliche Vorschau</p><h1>{{ draft.name }}</h1><p>{{ draft.hypothesis }}</p>
+<p>{{ draft.warning }}</p>{% if jobs_enabled %}<p>{{ 'AP9.4' if results_enabled else 'AP9.3' }} · Aufnahme in die Queue startet keinen Worker. Ausführung verlangt separate Freigabe.</p>{% else %}<p>Kein Training, kein Worker, kein Auftrag.</p>{% endif %}</header>
 <section aria-labelledby="diff"><h2 id="diff">Genau eine Änderung</h2><p>Referenz: {{ draft.reference.label }} · {{ draft.parent_id }}</p>
 {% for change in draft.changes %}<dl><dt>Parameter</dt><dd>{{ change.field }}</dd><dt>Kategorie</dt><dd>{{ change.category }}</dd>
 <dt>Referenzwert</dt><dd>{{ change.left }}</dd><dt>Neuer Wert</dt><dd>{{ change.right }}</dd></dl>{% endfor %}

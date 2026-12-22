@@ -248,20 +248,26 @@ class WorkbenchData:
         source, root, run_id = self._resolve(key)
         return self._project(source, root, run_id)
 
-    def _verified_projection(self, source, root, run_id, record, config):
+    def _verified_projection(self, source, root, run_id, record, config, *, read_json=None,
+                             resolve_source=True) -> dict:
         if record.get('status') not in ('pending', 'running', 'failed', 'completed'):
             raise ValueError('Unknown run status')
         from market_trader.experiment_config import experiment_config_from_payload
-        experiment_config_from_payload(config)
+        # AP9.4 captured projections pass resolve_source=False: the snapshot config
+        # is validated lexically only, never resolving/statting the source pathname.
+        experiment_config_from_payload(config, resolve_source=resolve_source)
+        # Default stays the registry reader; callers holding captured artifacts
+        # (AP9.4 result projection) supply a reader over their own snapshot.
+        _read = registry._read_json if read_json is None else read_json
         output = root / run_id / 'artifacts'
-        summary = registry._read_json(output / 'summary.json') if record['status'] == 'completed' else {}
+        summary = _read(output / 'summary.json') if record['status'] == 'completed' else {}
         if record['status'] == 'completed':
             _validate_summary(summary, config.get('model', {}).get('kind', 'ridge'))
         row = _safe(_row(source, record, config, summary))
         row['report_url'] = '/experiment-report?run=' + quote(row['key'], safe='') if row['selectable'] else None
         if record['status'] != 'completed':
             return self._empty(row, config, 'Run failed.' if record['status'] == 'failed' else None)
-        curves = _curves(registry._read_json(output / (row['model_kind'] + '-backtest.json')), self._curve_limit)
+        curves = _curves(_read(output / (row['model_kind'] + '-backtest.json')), self._curve_limit)
         warnings = []
         if curves['sampled']:
             warnings.append('Display curves sampled; full-source summary metrics are unchanged.')
@@ -274,7 +280,7 @@ class WorkbenchData:
                 'CNN image representation: fixed 8×8 block averages reduce 256×192 RGB to 32×24; wick/detail information is discarded. Aligned targets do not imply equivalent tabular information.',
             ])
         if row['model_kind'] in ('mlp', 'cnn'):
-            history = registry._read_json(output / 'training-history.json')
+            history = _read(output / 'training-history.json')
             epochs = history['epoch_history']
             if not isinstance(epochs, list) or not epochs:
                 raise ValueError('Missing actual epoch history')

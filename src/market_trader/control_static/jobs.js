@@ -89,6 +89,13 @@
           item.appendChild(cancel);
         }
         if (!terminal.has(job.status)) active = true;
+        if (/^job-[0-9a-f]{32}$/.test(job.job_id) && job.status === 'completed' && job.result &&
+            job.result.comparison_url === '/control/api/v1/jobs/' + job.job_id + '/result') {
+          const result = document.createElement('a');
+          result.href = '/control/jobs?result=' + job.job_id;
+          result.textContent = 'Ergebnis ansehen';
+          item.appendChild(result);
+        }
         list.appendChild(item);
       }
       nextCursor = Number.isSafeInteger(page.next_cursor) && page.next_cursor <= 1000 ? page.next_cursor : null;

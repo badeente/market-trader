@@ -1,5 +1,29 @@
 # Roadmap-Entwurf: ML-Experimentierumgebung für market-trader
 
+## Vorrangiger Liefernachtrag — 22. Dezember 2026
+
+Die ausdrücklich beauftragten lokalen AP9.4-Gesamtgates sind frisch ausgeführt:
+Core2679 bestanden/61 Skips, Control3205 bestanden/26 Skips, je148 bestandene
+Subtests, Exit0 und alle Pflichtmodule ungeskippt.299 vollständige Quell-/Testeingaben
+und14 private/externe Prüfhelfer während der seriellen Gates unverändert;
+unabhängiges Quell-/Gatereview ohne offene Befunde. Frisches privates Offline-Wheel
+mit77 bytegleichen Appdateien und tatsächlicher installierter Browser1440/390/320,
+jetzt exakt an ausgeführte Paket-/Installations-/Quellbytes gebunden.
+Optionale Web-/Trainings-/NumPy-Skips sind ausdrücklich keine Trainingsabnahme.
+
+Wirksame lokale Abschlussbilanz nur zusammen mit positivem `closure-review.json`
+und finalem `closure.json` unter `acceptance/ap94-final-20261222T112727Z/`;
+fünf reine Dokumentationsänderungen und Liveintegrität werden separat geprüft.
+Aktuelle Details: `AP9_STATUS.md`, `AP9_RESULT_COMPARISON.md`, `AP94_DEFECT_FIX.md`.
+Keine persönliche Geräte-/VPN-Abnahme, kein Forschungsfit, Deploy, Commit/Push
+oder neuer Dauerbetrieb. Viewer und17 Berichte bleiben unverändert, Port8087 zu.
+
+Genehmigte tatsächliche Socketnetze bleiben Heimnetz10.10.1.0/24 plus VPN10.6.0.0/24.
+Die älteren VPN-only- und AP9.4-Sperr-/Grünstände unten sind historischer Verlauf.
+AP9.5/AP9.6 und neue Forschungsumfänge sind dadurch nicht freigegeben.
+
+---
+
 ## Zweck und Status
 
 Andreas' Ziel ist eine reproduzierbare Umgebung zum Trainieren, Variieren und Vergleichen neuronaler Modelle auf tabellarischen Marktdaten und/oder Chartbildern. Der vorhandene Backtest ist der gemeinsame Prüfstand, die Webseite die Vergleichsoberfläche und später gegebenenfalls die Bedienoberfläche für Trainingsaufträge. Regelstrategien bleiben Referenzen, nicht der primäre Entwicklungsschwerpunkt.
@@ -100,9 +124,15 @@ Nach eingefrorener Modell-/Regelauswahl auf unberührten Zeiträumen prüfen; ze
 
 **Abnahme:** Aussagekräftiger Abschlussbericht mit Grenzen und negativer Evidenz; kein Finaltest-Tuning. Ergebnisse sind Forschungsbefunde, keine Profitabilitätsgarantie.
 
-### AP9 — MLP-Experimente im Browser (AP9.0 bis AP9.3 abgeschlossen; AP9.3 queue-only, kein Training)
+### AP9 — MLP-Experimente im Browser (AP9.4 in zusätzlicher Reviewkorrektur; kein produktives Training)
 
-Andreas hat am 8. Dezember 2026 nach dem erfolgreichen MLP-Weight-Decay-Bedienungsbeispiel einen konkreten Plan für Parameteränderung und begrenzte Trainingsaufträge über die Website angefragt. AP9.0 ist seit dem 11. Dezember abgeschlossen, AP9.1 seit dem 13. Dezember technisch und über echten VPN-Zugriff abgenommen. Die beauftragte AP9.2 ist am 20. Dezember nach technischen Gates, echter Entwurfserstellung/Vorschau über VPN und Andreas' Bestätigung von Darstellung und Neuladeprüfung abgeschlossen: genau eine Parameteränderung mit verbindlicher Vorschau, noch kein Training. Die am 19. Dezember freigegebene Zugangsregel erlaubt Heimnetz plus VPN. Temporärer Control-Zugang wieder geschlossen; Viewer 8086 bleibt verfügbar. Details in [AP9_STATUS.md](AP9_STATUS.md). **Weitere Umsetzung ab AP9.4, neue Fits, permanentes Deployment und Git-Abschluss bleiben getrennte Freigaben.**
+**22. Dezember,07:08 UTC: AP9.4-Abschluss derzeit gesperrt.** Zusätzliche Produktbefunde
+sind korrigiert; ein neuer unabhängiger Abschlussgate-Befund zur exakten Browser-/
+Paketidentitätsbindung bleibt offen. Nach zwei Korrektur-/Reviewrunden keine automatische
+weitere Reparatur. Zwei HTTP409-Fokusfehler ungeklärt, neue Vollsuiten/Paket/Browser
+fehlen. Ältere grüne Zahlen unten gehören zum Vor-Reviewstand, nicht zur aktuellen Freigabe.
+
+Andreas hat am 8. Dezember 2026 nach dem erfolgreichen MLP-Weight-Decay-Bedienungsbeispiel einen konkreten Plan für Parameteränderung und begrenzte Trainingsaufträge über die Website angefragt. AP9.0 ist seit dem 11. Dezember abgeschlossen, AP9.1 seit dem 13. Dezember technisch und über echten VPN-Zugriff abgenommen. Die beauftragte AP9.2 ist am 20. Dezember nach technischen Gates, echter Entwurfserstellung/Vorschau über VPN und Andreas' Bestätigung von Darstellung und Neuladeprüfung abgeschlossen: genau eine Parameteränderung mit verbindlicher Vorschau, noch kein Training. Die am 19. Dezember freigegebene Zugangsregel erlaubt Heimnetz plus VPN. Temporärer Control-Zugang wieder geschlossen; Viewer 8086 bleibt verfügbar. Details in [AP9_STATUS.md](AP9_STATUS.md). **AP9.4 wurde anschließend beauftragt und ist lokal technisch geprüft (Abschluss22. Dezember):** Ergebnislink, sichere Referenz-/Variantenansicht mit Diff, gemeinsamen Kurven, Kennzahlen/Monaten und Beispielen; unabhängige Reviews, finale serielle Core-/Control-Suiten und installiertes Paket/Browser1440/390/320 geprüft. Erfolgreiche Läufe vom21. Dezember am22. Dezember gegen unveränderte Anwendungs-/Testbytes verifiziert; keine echten neuen Fits oder permanente Dienste. Details in [AP9_RESULT_COMPARISON.md](AP9_RESULT_COMPARISON.md). **Weitere Umsetzung ab AP9.5, neue Fits, permanentes Deployment und Git-Abschluss bleiben getrennte Freigaben.**
 
 Der Plan steht in [AP9_BROWSER_EXPERIMENT_CONTROL_ROADMAP.md](AP9_BROWSER_EXPERIMENT_CONTROL_ROADMAP.md). Ziel: Referenz wählen → neue Einzelparameter-Variante → Änderungen/Budget bestätigen → geschützter Start/Status/Abbruch → direkter Vergleich auf Handy und Desktop. Bestehende AP5-Konfiguration/Queue/Training wiederverwenden; zunächst MLP, keine automatische CNN-Parametrisierung.
 

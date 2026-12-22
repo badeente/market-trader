@@ -100,7 +100,7 @@ def _validated_config(config):
     values = dict(config)
     if type(values.get("TESTING", False)) is not bool:
         raise ValueError("TESTING must be a boolean")
-    if (values["CONTROL_STAGE"] not in ("AP9.1", "AP9.2", "AP9.3")
+    if (values["CONTROL_STAGE"] not in ("AP9.1", "AP9.2", "AP9.3", "AP9.4")
             or values["CONTROL_TRAINING_ENABLED"] is not False
             or values["CONTROL_WORKER_ENABLED"] is not False
             or values.get("WTF_CSRF_ENABLED", True) is not True
@@ -218,18 +218,23 @@ class _ParentReader:
         self.fds = []
         self.captures = []
         self.total = 0
+        # Descriptors opened as outer ancestors above the configured registry
+        # root. Their revalidation compares the stable identity half only.
+        self.ancestor_fds = set()
 
     def close(self):
         for fd in reversed(self.fds):
             os.close(fd)
 
-    def directory(self, parent, name, *, private=False):
+    def directory(self, parent, name, *, private=False, ancestor=False):
         fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_NONBLOCK,
                      dir_fd=parent)
         self.fds.append(fd)
         info = os.fstat(fd)
         if private and (info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) & 0o077):
             raise ValueError("Parent root must be current-owner private directory")
+        if ancestor:
+            self.ancestor_fds.add(fd)
         self.captures.append((fd, parent, name, _capture(info)))
         return fd
 
@@ -263,8 +268,14 @@ class _ParentReader:
 
     def revalidate(self):
         for fd, parent, name, expected in self.captures:
-            if (_capture(os.fstat(fd)) != expected
-                    or _capture(os.stat(name, dir_fd=parent, follow_symlinks=False)) != expected):
+            # Ancestors strictly above the registry root tolerate unrelated
+            # sibling churn: only the stable descriptor+entry identity
+            # (dev, ino, full st_mode incl. type/perms, uid) is compared.
+            # Every other capture keeps the complete eight-field comparison.
+            limit = 4 if fd in self.ancestor_fds else None
+            if (_capture(os.fstat(fd))[:limit] != expected[:limit]
+                    or _capture(os.stat(name, dir_fd=parent, follow_symlinks=False))[:limit]
+                    != expected[:limit]):
                 raise ValueError("Parent changed during verification")
 
 
@@ -274,9 +285,11 @@ def _bounded_parent(entry):
     reader = _ParentReader()
     try:
         root = Path(entry["registry"])
-        fd = reader.directory(None, root.anchor, private=len(root.parts) == 1)
+        fd = reader.directory(None, root.anchor, private=len(root.parts) == 1,
+                              ancestor=len(root.parts) > 1)
         for index, part in enumerate(root.parts[1:]):
-            fd = reader.directory(fd, part, private=index == len(root.parts) - 2)
+            fd = reader.directory(fd, part, private=index == len(root.parts) - 2,
+                                  ancestor=index < len(root.parts) - 2)
         run = reader.directory(fd, entry["run_id"], private=True)
         config_bytes, digest = reader.read(run, "config.json", _CONFIG_LIMIT)
         if digest != entry["config_sha256"]:
@@ -389,7 +402,7 @@ def create_app(config):
     for entry in catalog:
         _parent_projection(entry)  # Fail closed at startup; never silently drop a damaged parent.
     store = None
-    if config["CONTROL_STAGE"] in {"AP9.2", "AP9.3"}:
+    if config["CONTROL_STAGE"] in {"AP9.2", "AP9.3", "AP9.4"}:
         from market_trader.control_drafts import DraftError, DraftStore
         try:
             state_root = Path(config.get("CONTROL_STATE_ROOT")).resolve(strict=True)
@@ -400,9 +413,10 @@ def create_app(config):
             raise ValueError('Explicit pre-existing Control state required') from exc
         store = DraftStore(config.get("CONTROL_STATE_ROOT"))
     job_control = None
-    if config['CONTROL_STAGE'] == 'AP9.3':
+    if config['CONTROL_STAGE'] in ('AP9.3', 'AP9.4'):
         from market_trader.control_jobs import JobControl
         job_control = JobControl(store, config.get('CONTROL_WORK_ROOT'), catalog, config)
+    results_enabled = config['CONTROL_STAGE'] == 'AP9.4'
     app = Flask(__name__, template_folder="control_templates",
                 static_folder="control_static", static_url_path="/control/static")
     app.config.update(config)
@@ -484,7 +498,8 @@ def create_app(config):
     def control():
         try:
             return render_template("draft_form.html" if store is not None else "control.html",
-                                   parents=[_parent_projection(entry) for entry in catalog], jobs_enabled=job_control is not None)
+                                   parents=[_parent_projection(entry) for entry in catalog], jobs_enabled=job_control is not None,
+                                   results_enabled=results_enabled)
         except ValueError:
             return error(409, "parent_integrity_failed", "Referenzprüfung fehlgeschlagen.")
 
@@ -512,7 +527,8 @@ def create_app(config):
                 record, original = _bounded_parent(entry)
                 public = store.recheck(private, entry, original, record, app.config)
                 if request.path.startswith('/control/drafts/'):
-                    return render_template('draft_preview.html', draft=public, jobs_enabled=job_control is not None)
+                    return render_template('draft_preview.html', draft=public, jobs_enabled=job_control is not None,
+                                           results_enabled=results_enabled)
                 return jsonify(data=public)
             except DraftError as exc:
                 return error(exc.status, exc.code, exc.message)
@@ -524,7 +540,7 @@ def create_app(config):
     def job_page():
         if job_control is None:
             return error(409, 'phase_disabled', 'Aufträge in dieser Phase abgeschaltet.')
-        return render_template('jobs.html')
+        return render_template('jobs.html', results_enabled=results_enabled)
 
     @app.get("/control/api/v1/jobs")
     @app.get("/control/api/v1/jobs/<job_id>")
@@ -533,7 +549,10 @@ def create_app(config):
         if job_control is not None:
             try:
                 if request.path.endswith('/result'):
-                    return error(409, 'result_not_ready', 'Ergebnisvergleich erst in AP9.4 verfügbar.')
+                    if not results_enabled:
+                        return error(409, 'result_not_ready', 'Ergebnisvergleich erst in AP9.4 verfügbar.')
+                    from market_trader.control_results import project_result
+                    return jsonify(data=project_result(job_control, job_id))
                 if job_id is not None:
                     return jsonify(data=job_control.status(job_id))
                 if set(request.args) - {'limit', 'cursor'} or any(len(request.args.getlist(k)) != 1 for k in request.args):
