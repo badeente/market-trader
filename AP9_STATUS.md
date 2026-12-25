@@ -26,6 +26,22 @@ danach echte Runs über die UI ermöglichen („ein paar runs probieren"). Freig
   auf explizite Nachfrage). Web-Dienst bleibt wie geprüft: Training/Worker im
   Prozess deaktiviert — der Worker ist der separate, explizit approvierte Pfad.
 
+**Umsetzung (operativ, außerhalb des Repo):**
+- Approval-Config `experiments/worker-approval.json` (kanonische Bytes via
+  `_encode`, 0600, exakt die vier erlaubten Schlüssel; per `jobs._read` verifiziert).
+- Loop-Wrapper `var/market-trader/bin/worker-loop.py` (0700): Budget-Zähler
+  `experiments/worker-budget.json` (`used`/`cap`, 0600), 30 s-Poll, Aufruf-
+  Timeout 420 s, Stop nach 5 aufeinanderfolgenden Controller-Fehlschlägen,
+  sauberes Ende bei Budget-Erschöpfung; Log `experiments/worker-loop.log` (0600).
+- User-Dienst `market-trader-worker.service` (aktiv + enabled seit
+  25.12. 18:04 UTC): `UMask=0077`, `MemoryMax=6G`, `CPUQuota=200%`, `Nice=10`,
+  `Restart=on-failure` mit Start-Limit. Ein einziger Wrapper-Prozess, keine
+  verwaisten Controller.
+- Verkabelung vor Aktivierung bewiesen: manueller Aufruf
+  `ap3-python -m market_trader.control_worker --approval-config …` (leere Queue)
+  → `{"processed": 0}`, Exit 0, Queue unverändert — **kein Training verbraucht**.
+  Budget steht bei **0/5**; der erste echte Fit ist Andreas'.
+
 ---
 
 ## Vorrangige Abschlussbilanz — 25. Dezember 2026: AP9.5 lokal technisch geprüft (Deploy läuft)
