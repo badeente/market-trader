@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const {webcrypto} = require('node:crypto');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 class Element {
-  constructor() { this.disabled=true; this.checked=false; this.listeners={}; this.children=[]; this.dataset={}; this.textContent=''; }
+  constructor(tag) { this.tag=tag||''; this.disabled=true; this.checked=false; this.listeners={}; this.children=[]; this.dataset={}; this.textContent=''; }
   addEventListener(name, fn) { this.listeners[name]=fn; }
   appendChild(child) { this.children.push(child); }
   replaceChildren(...children) { this.children=children; }
@@ -17,7 +17,7 @@ class Element {
     const ids=['job-submit','job-ack','job-retry','job-status','jobs-list','jobs-next','jobs-refresh'];
     const el=Object.fromEntries(ids.map(id=>[id,new Element()]));
     const timers=[], storage=new Map(), listeners={}; let gets=0, posts=0;
-    const document={hidden:false,getElementById:id=>el[id]||null,querySelector:()=>({content:'synthetic-csrf'}),createElement:()=>new Element(),addEventListener:(n,f)=>listeners[n]=f};
+    const document={hidden:false,getElementById:id=>el[id]||null,querySelector:()=>({content:'synthetic-csrf'}),createElement:tag=>new Element(tag),addEventListener:(n,f)=>listeners[n]=f};
     const localStorage={getItem:k=>storage.get(k)||null,setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
     const fetch=async (url, options) => {
       if (options.method==='POST') { posts++; assert.match(url,/\/cancel$/); return {ok:false,status:500,json:async()=>({error:{code:'temporary',message:'synthetic failure'}})}; }
@@ -34,7 +34,24 @@ class Element {
       assert.equal(page.timers.length,0, status+' must not schedule polling');
       page.listeners.visibilitychange(); await new Promise(resolve=>setImmediate(resolve));
       assert.deepEqual(page.counts(),{gets:1,posts:0});
-      assert.equal(page.el['jobs-list'].children[0].children.length,0);
+      // AP9.7 format: terminal jobs render inert label cards (name heading + status
+      // badge). Security property, strengthened per review AP97-R1: the ENTIRE
+      // rendered entry — wrapper siblings and descendants, recursively — exposes
+      // no interactive controls. Explicitly allowed: inert label tags and
+      // details/summary disclosure widgets. Rejected anywhere in the subtree:
+      // action tags (button/form/input/select/textarea/a), hrefs, event handlers.
+      const walk = (node, out) => { out.push(node); for (const c of (node.children || [])) walk(c, out); return out; };
+      const INERT = new Set(['li', 'ul', 'strong', 'span', 'p', 'details', 'summary', 'code']);
+      const entry = page.el['jobs-list'].children[0];
+      const nodes = walk(entry, []);
+      assert.ok(nodes.length > 1, status + ' entry must render content');
+      assert.ok(nodes.some(n => n.className === 'ap97-name' && n.textContent), status + ' card needs a name heading');
+      assert.ok(nodes.some(n => String(n.className || '').indexOf('ap97-badge') === 0 && n.textContent === status), status + ' badge must carry the status');
+      for (const n of nodes) {
+        assert.ok(INERT.has(n.tag), status + ' subtree must not contain action tag: ' + (n.tag || '?'));
+        assert.ok(!n.href, status + ' subtree must not contain actionable URLs');
+        assert.equal(Object.keys(n.listeners || {}).length, 0, status + ' subtree must not contain event handlers');
+      }
     }
     const active=await load('running');
     assert.equal(active.timers.length,1, 'running must still poll');

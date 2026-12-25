@@ -4,6 +4,7 @@ No subprocess or worker import/call. All uncertainty is retained, never retried.
 Same UID is trusted; these integrity checks are not a sandbox.
 """
 from datetime import datetime, timezone
+from decimal import Decimal
 import json
 import math
 import os
@@ -51,6 +52,44 @@ def rejected():
 
 def duplicate_draft():
     return DraftError(409, 'draft_already_submitted', 'Für diesen Entwurf wurde bereits eine Einreichung bestätigt; bestehende Aufträge prüfen.')
+
+
+def _label_scalar(value):
+    """Plain-JSON scalar for a label value; anything else raises ValueError."""
+    if isinstance(value, Decimal):
+        number = float(value)
+        if not math.isfinite(number):
+            raise ValueError('non-finite decimal label')
+        return number
+    if type(value) in (str, int, bool):
+        return value
+    if type(value) is float:
+        if not math.isfinite(value):
+            raise ValueError('non-finite float label')
+        return value
+    if type(value) is list and all(type(item) is int for item in value):
+        return value
+    raise ValueError('unsupported label value')
+
+
+def _label_changes(changes):
+    """Project the frozen single change onto plain JSON scalars (field/left/right)."""
+    if type(changes) is not list or len(changes) != 1:
+        raise ValueError('expected exactly one change')
+    entry = changes[0]
+    if type(entry) is not dict or not {'field', 'left', 'right'} <= set(entry):
+        raise ValueError('unexpected change entry')
+    return [{'field': entry['field'], 'left': _label_scalar(entry['left']),
+             'right': _label_scalar(entry['right'])}]
+
+
+def _label_value_ok(value):
+    """Read-side validator: str/int/bool, finite float, or list of ints."""
+    if type(value) in (str, int, bool):
+        return True
+    if type(value) is float:
+        return math.isfinite(value)
+    return type(value) is list and all(type(item) is int for item in value)
 
 
 def private_directory(path):
@@ -171,7 +210,9 @@ class JobControl:
 
     def _matches(self, row, record):
         return (row[4] in {'allocating', 'queued'}
-                and record['job_id'] == row[5] and record['metadata'] == {'submission_key': row[0]}
+                and record['job_id'] == row[5]
+                and type(record.get('metadata')) is dict
+                and record['metadata'].get('submission_key') == row[0]
                 and record['config_sha256'] == row[6] and record['parent_id'] == row[7]
                 and record['registry'] == str(self.runs) and record['budget'] == BUDGET)
 
@@ -258,7 +299,7 @@ class JobControl:
         if record is None:
             return dict(submission_id=row[0], job_id=row[5],
                         status='rejected' if row[4] == 'rejected' else 'unresolved', cancel_requested=False,
-                        result=None, budget=dict(BUDGET))
+                        result=None, budget=dict(BUDGET), name=None, changes=None)
         termination = record.get('termination') or {}
         stamps = {}
         try:
@@ -283,6 +324,19 @@ class JobControl:
                 elapsed = max(0.0, (end - stamps['started_at']).total_seconds())
         except (ValueError, KeyError, TypeError, OverflowError):
             return self._public(row)
+        # AP9.7: human-readable labels degrade to None; no other field changes.
+        metadata = record.get('metadata')
+        name = changes = None
+        if type(metadata) is dict:
+            candidate = metadata.get('name')
+            if type(candidate) is str and 0 < len(candidate.strip()) <= 100:
+                name = candidate
+            listed = metadata.get('changes')
+            if (type(listed) is list and len(listed) == 1 and type(listed[0]) is dict
+                    and set(listed[0]) == {'field', 'left', 'right'}
+                    and type(listed[0]['field']) is str and listed[0]['field']
+                    and _label_value_ok(listed[0]['left']) and _label_value_ok(listed[0]['right'])):
+                changes = listed
         result = None
         if (self.policy.get('CONTROL_STAGE') == 'AP9.4'
                 and record.get('status') == 'completed' and record.get('run_id')):
@@ -292,7 +346,7 @@ class JobControl:
                     created_at=record['created_at'], started_at=record['started_at'],
                     finished_at=record['finished_at'], cancel_requested=record['cancel_requested'],
                     budget=dict(BUDGET), cpu_seconds=cpu, elapsed_seconds=elapsed,
-                    result=result)
+                    result=result, name=name, changes=changes)
 
     def _copy_parent(self, entry):
         from .control_web import _bounded_parent
@@ -442,9 +496,20 @@ class JobControl:
                                          (directory.name, key)).rowcount
                     if changed != 1:
                         reject()
+            # AP9.7: draft name plus a normalized single-change summary. A broken
+            # label never sinks a submission; metadata degrades toward the key alone.
+            metadata = {'submission_key': key}
+            try:
+                metadata['name'] = private['public']['name']
+            except (KeyError, TypeError):
+                pass
+            try:
+                metadata['changes'] = _label_changes(private['changes'])
+            except (ValueError, KeyError, TypeError):
+                pass
             try:
                 jobs.submit_job(self.queue, self.runs, private['canonical_config'], parent_id=entry['run_id'],
-                                budget=BUDGET, metadata={'submission_key': key}, admission=admission,
+                                budget=BUDGET, metadata=metadata, admission=admission,
                                 on_allocated=allocated)
             except Exception as error:
                 # Before admission returned nothing can have been allocated (QueueBusy,

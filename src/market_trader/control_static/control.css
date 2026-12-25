@@ -14,3 +14,23 @@ dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .
 dd { margin: 0; }
 footer { color: #c1ccdc; line-height: 1.6; }
 @media (max-width: 24rem) { dl { grid-template-columns: minmax(0, 1fr); } }
+/* AP9.7: human-readable job cards — dark theme, bounded at 320 px (no page overflow). */
+#jobs-list li.ap97-card { display: flex; flex-direction: column; align-items: stretch; flex-wrap: nowrap; gap: .3rem; margin: .6rem 0; padding: .7rem .85rem; border: 1px solid #33415c; border-radius: .6rem; background: #182338; list-style: none; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+#jobs-list li.ap97-card > .ap97-name { order: 1; font-weight: 700; min-width: 0; overflow-wrap: anywhere; }
+#jobs-list li.ap97-card > .ap97-badge { order: 2; }
+#jobs-list li.ap97-card > .ap97-meta { order: 3; }
+#jobs-list li.ap97-card > button { order: 4; }
+#jobs-list li.ap97-card > a { order: 4; }
+#jobs-list li.ap97-card > .ap97-details { order: 5; }
+.ap97-badge { display: inline-block; align-self: flex-start; max-width: 100%; padding: .12rem .55rem; border: 1px solid #46546b; border-radius: .7rem; background: #27344a; color: #c1ccdc; font-size: .8rem; font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.ap97-badge-completed { border-color: #2e7d5b; background: #14342a; color: #86efac; }
+.ap97-badge-running { border-color: #2f6da8; background: #14293f; color: #a4d5ff; }
+.ap97-badge-queued { border-color: #b98a2f; background: #33291a; color: #fcd34d; }
+.ap97-badge-cancelled, .ap97-badge-failed, .ap97-badge-rejected { border-color: #8a4a4a; background: #331d1d; color: #fca5a5; }
+.ap97-badge-unresolved { border-color: #5b6472; background: #232a35; color: #9fb0c8; }
+.ap97-meta { margin: .1rem 0; color: #9fb0c8; font-size: .85rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.ap97-details { min-width: 0; max-width: 100%; }
+.ap97-details > summary { cursor: pointer; color: #9fb0c8; }
+.ap97-details code { display: inline-block; margin-top: .25rem; padding: .2rem .45rem; max-width: 100%; border: 1px solid #33415c; border-radius: .35rem; background: #101725; color: #c1ccdc; font-size: .8rem; overflow-wrap: anywhere; word-break: break-all; }
+.ap97-cancelled { min-width: 0; max-width: 100%; margin: .6rem 0; }
+.ap97-cancelled > summary { cursor: pointer; color: #9fb0c8; }

@@ -130,7 +130,11 @@
   const render = data => {
     const c=data.comparison,ref=data.runs.reference,variant=data.runs.variant;
     const result=node('section','ap94-result');
-    result.appendChild(node('h3',null,'Auftrag '+data.job_id+' · Vergleich Referenz/Variante'));
+    // AP9.7: name-led heading when the selected job carries a validated label.
+    const labelled=labels.get(data.job_id);
+    const rawLabel=labelled&&typeof labelled.name==='string'?labelled.name.trim():'';
+    const named=rawLabel&&rawLabel.length<=100?rawLabel:'';
+    result.appendChild(node('h3',null,named?'Vergleich: '+named+' · Referenz/Variante':'Auftrag '+data.job_id+' · Vergleich Referenz/Variante'));
     result.appendChild(node('p',c.compatible?'ap94-basis':'ap94-warning','Vergleichsbasis: '+format(c.basis)));
     for(const warning of c.warnings||[])result.appendChild(node('p','ap94-warning',warning));
     result.appendChild(differences('Parameter-Diff',c.parameter_differences||[]));
@@ -163,6 +167,16 @@
   root.replaceChildren(heading,toolbar,body);
   let cursor=0,nextCursor=null,sequence=0,selection=null,pinned=false;
   const cursors=[];
+  // AP9.7: id->item map for readable picker labels; rebuilt atomically per page.
+  const labels=new Map();
+  const optionLabel = id => {
+    const item = labels.get(id);
+    const raw = item && typeof item.name === 'string' ? item.name.trim() : '';
+    const head = raw && raw.length <= 100 ? raw : 'job-…' + id.slice(-4);
+    const created = item && typeof item.created_at === 'string' ? item.created_at : '';
+    const day = /^\d{4}-\d{2}-\d{2}/.test(created) ? created.slice(0, 10) : '';
+    return day ? head + ' · ' + day : head;
+  };
   const target=new URLSearchParams(location.search).get('result');
   if(target&&validId(target)){selection=target;pinned=true;}
   const show = async mine => {
@@ -186,13 +200,16 @@
       const page=await api('/control/api/v1/jobs?limit=25&cursor='+cursor);
       if(mine!==sequence)return;
       if(!Array.isArray(page.items)||page.items.length>25)throw new Error('Ungültige Auftragsliste.');
+      // AP9.7: readable picker labels from the freshly validated page only.
+      labels.clear();
+      for(const item of page.items)if(item&&validId(item.job_id))labels.set(item.job_id,item);
       nextCursor=Number.isSafeInteger(page.next_cursor)&&page.next_cursor>cursor&&page.next_cursor<=1000?page.next_cursor:null;
       const completed=page.items.filter(j=>validId(j.job_id)&&j.status==='completed'&&j.result&&j.result.comparison_url===pathFor(j.job_id));
       if(!pinned&&!completed.some(j=>j.job_id===selection))selection=completed.length?completed[0].job_id:null;
       const ids=completed.map(j=>j.job_id);
       if(pinned&&selection&&!ids.includes(selection))ids.unshift(selection);
       picker.replaceChildren();
-      for(const id of ids){const option=node('option',null,id);option.value=id;picker.appendChild(option);}
+      for(const id of ids){const option=node('option',null,optionLabel(id));option.value=id;picker.appendChild(option);}
       picker.value=selection||'';picker.disabled=!ids.length;
       next.disabled=nextCursor===null;previous.disabled=!cursors.length;
       await show(mine);

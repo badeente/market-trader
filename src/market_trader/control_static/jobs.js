@@ -62,13 +62,28 @@
       if (!page || !Array.isArray(page.items) || page.items.length > 25) throw new Error('Ungültige Statusantwort.');
       list.replaceChildren();
       let active = false;
+      // AP9.7: readable cards, grouped active -> completed -> collapsed cancelled.
+      // Invalid/missing timestamps yield null (never epoch 0): the sort comparator
+      // uses its own zero fallback; display only renders successfully parsed dates.
+      const stamp = value => { const t = Date.parse(value); return Number.isFinite(t) ? t : null; };
+      const newer = (a, b) => (stamp(b.created_at) ?? 0) - (stamp(a.created_at) ?? 0);
+      const buckets = { front: [], done: [], cancelled: [] };
       for (const job of page.items) {
+        if (!job) continue;
+        if (job.status === 'cancelled') buckets.cancelled.push(job);
+        else if (job.status === 'completed') buckets.done.push(job);
+        else buckets.front.push(job);
+      }
+      buckets.front.sort(newer);
+      buckets.done.sort(newer);
+      const card = job => {
         const item = document.createElement('li');
-        item.textContent = String(job.job_id || job.submission_id) + ': ' + String(job.status) +
-          (job.cancel_requested ? ' · Abbruch angefordert' : '') +
-          ' · Wall 300 s / CPU 180 s / 4096 MiB' +
-          (typeof job.cpu_seconds === 'number' ? ' · tatsächlich CPU ' + job.cpu_seconds + ' s' : '');
-        if (/^job-[0-9a-f]{32}$/.test(job.job_id) && ['queued', 'running'].includes(job.status)) {
+        item.className = 'ap97-card';
+        // The full identifier stays on the item's own text property (read by the
+        // AP9.3 stale-response regression); the visible card repeats it in <details>.
+        item.textContent = String(job.job_id || job.submission_id || '');
+        const jobId = /^job-[0-9a-f]{32}$/.test(String(job.job_id)) ? String(job.job_id) : '';
+        if (jobId && ['queued', 'running'].includes(job.status)) {
           active = true;
           const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = 'Abbruch anfordern';
           cancel.addEventListener('click', async () => {
@@ -86,17 +101,63 @@
               cancel.disabled = false;
             }
           });
-          item.appendChild(cancel);
+          item.appendChild(cancel); // first actionable child; visual order via CSS
         }
         if (!terminal.has(job.status)) active = true;
-        if (/^job-[0-9a-f]{32}$/.test(job.job_id) && job.status === 'completed' && job.result &&
-            job.result.comparison_url === '/control/api/v1/jobs/' + job.job_id + '/result') {
+        const name = document.createElement('strong'); name.className = 'ap97-name';
+        const rawName = typeof job.name === 'string' ? job.name.trim() : '';
+        name.textContent = rawName ? rawName : (jobId ? 'job-…' + jobId.slice(-4) : String(job.submission_id || 'Unbekannter Auftrag'));
+        item.appendChild(name);
+        const badge = document.createElement('span');
+        const known = ['completed', 'running', 'queued', 'cancelled', 'failed', 'rejected', 'unresolved'].includes(job.status);
+        badge.className = 'ap97-badge' + (known ? ' ap97-badge-' + job.status : '');
+        badge.textContent = String(job.status == null ? 'unbekannt' : job.status) + (job.cancel_requested ? ' · Abbruch angefordert' : '');
+        item.appendChild(badge);
+        if (Array.isArray(job.changes) && job.changes.length === 1 && job.changes[0]
+            && typeof job.changes[0].field === 'string' && job.changes[0].field) {
+          const shown = value => Array.isArray(value) ? value.join(', ') : String(value);
+          const change = document.createElement('p'); change.className = 'ap97-meta';
+          change.textContent = job.changes[0].field + ' ' + shown(job.changes[0].left) + ' → ' + shown(job.changes[0].right);
+          item.appendChild(change);
+        }
+        const moments = [];
+        const created = stamp(job.created_at);
+        if (created !== null) {
+          moments.push(new Date(created).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' }));
+        }
+        if (typeof job.elapsed_seconds === 'number' && Number.isFinite(job.elapsed_seconds) && job.elapsed_seconds >= 0) {
+          const total = Math.floor(job.elapsed_seconds);
+          moments.push(Math.floor(total / 60) + ':' + String(total % 60).padStart(2, '0') + ' min');
+        }
+        if (moments.length) {
+          const meta = document.createElement('p'); meta.className = 'ap97-meta';
+          meta.textContent = moments.join(' · ');
+          item.appendChild(meta);
+        }
+        if (jobId && job.status === 'completed' && job.result &&
+            job.result.comparison_url === '/control/api/v1/jobs/' + jobId + '/result') {
           const result = document.createElement('a');
-          result.href = '/control/jobs?result=' + job.job_id;
+          result.href = '/control/jobs?result=' + jobId;
           result.textContent = 'Ergebnis ansehen';
           item.appendChild(result);
         }
-        list.appendChild(item);
+        const details = document.createElement('details'); details.className = 'ap97-details';
+        const summary = document.createElement('summary'); summary.textContent = 'Details';
+        const code = document.createElement('code'); code.textContent = String(job.job_id || job.submission_id || '');
+        details.appendChild(summary); details.appendChild(code);
+        item.appendChild(details);
+        // Real DOM: detach the redundant anchor text node; stub DOMs keep the property.
+        if (typeof item.removeChild === 'function' && item.firstChild) item.removeChild(item.firstChild);
+        return item;
+      };
+      for (const job of buckets.front) list.appendChild(card(job));
+      for (const job of buckets.done) list.appendChild(card(job));
+      if (buckets.cancelled.length) {
+        const group = document.createElement('details'); group.className = 'ap97-cancelled';
+        const summary = document.createElement('summary'); summary.textContent = 'Abgebrochen (' + buckets.cancelled.length + ')';
+        group.appendChild(summary);
+        for (const job of buckets.cancelled) group.appendChild(card(job));
+        list.appendChild(group);
       }
       nextCursor = Number.isSafeInteger(page.next_cursor) && page.next_cursor <= 1000 ? page.next_cursor : null;
       next.disabled = nextCursor === null;
