@@ -1,6 +1,101 @@
 # AP9 — aktueller Lieferstand
 
-## Vorrangige Abschlussbilanz — 22. Dezember 2026: AP9.4 lokal technisch geprüft
+## Vorrangige Bilanz — 25. Dezember 2026, Abend: AP9.6 persönliche Abnahme bestanden; Worker für echte Runs freigegeben
+
+Andreas hat die persönliche VPN-/Handy-Abnahme bestätigt („Sieht gut aus",
+`1586081190354624513`): Zugriff via VPN, Entwurf mit neuen Parametern angelegt,
+Job submitted und wieder abgebrochen, Ergebnis-/Jobs-Ansicht geprüft. **Damit ist
+AP9.6 (persönliche Workflow-Abnahme) bestanden** und die gesamte AP9-Reihe
+technisch abgeschlossen.
+
+**Zwischenfall CSRF (dokumentiert, clientseitig):** Beim ersten Erstreiten-Versuch
+auf dem iPhone lieferte der POST `403 csrf_failed` (`1586040132186931310`).
+Serverseitig nachgestellt (Session-Cookie + CSRF-Token → Draft-POST): die
+CSRF-Prüfung läuft durch (422-Validierungsfehler, nicht 403) — der Server ist
+nicht die Ursache. Ursache am Gerät: der Browser sendete den Session-Cookie
+nicht mit (Safari-Cookie-Einstellung/veraltete Seite). Nach frischem Laden +
+Cookie-Prüfung hat Andreas den vollen Workflow erfolgreich durchlaufen. Die
+Cookie-Policy (`SameSite=Strict`, `Path=/control/`, `HttpOnly`) bleibt unverändert.
+
+**Neue Freigabe (`1586083534985873458`):** Alles committen, pushen und deployen;
+danach echte Runs über die UI ermöglichen („ein paar runs probieren"). Freigegeben:
+- Commit + Push des Doku-Stands (AP9.5-Abschluss + AP9.6-Abnahme).
+- **Worker-Aktivierung** für echte Fits als begrenzter operativer Dienst:
+  fester Ap3-Interpreter, `umask 077`, max. 1 Job gleichzeitig, 330 s pro
+  Aufruf, keine Auto-Wiederholungen, **Budget-Cap 5 Runs** („ein paar"; mehr nur
+  auf explizite Nachfrage). Web-Dienst bleibt wie geprüft: Training/Worker im
+  Prozess deaktiviert — der Worker ist der separate, explizit approvierte Pfad.
+
+---
+
+## Vorrangige Abschlussbilanz — 25. Dezember 2026: AP9.5 lokal technisch geprüft (Deploy läuft)
+
+Andreas hat Push + Deployment und anschließend AP9.5 ausdrücklich beauftragt
+(`1585965160567279627`, `1585978906207322133`). AP9.4 ist auf `origin/main`
+(`b5e7597`). Der **Control-Dienst läuft** auf `http://10.10.1.136:8087/control/`
+(Heimnetz `10.10.1.0/24` + VPN `10.6.0.0/24`, echte Socket-Quelle, kein
+implizites localhost); der Viewer `:8086` bleibt unverändert read-only.
+
+**Abgeschlossene AP9.5-Nachweise (privat: `acceptance/ap95-20261225T103000Z/`):**
+
+- **Unabhängiges Review** (`review-deployment.json` FAIL → 2 Blocker behoben →
+  `review-round1.json` PASS): D1 (falscher Parent unter `mlp-reference-20261208`,
+  max_epochs=100 → jeder Draft 422) auf den Vertrags-Parent `run-b85c5d75…`
+  (max_epochs=20) korrigiert — **funktional bewiesen: Draft-POST HTTP 201**;
+  D2 (manueller Worker ohne umask) als `umask 077`-Launch-Garantie etabliert.
+- **Vollsuite MIT Trainingsframework** (Ap3/Torch 2.15, Checkout `b5e7597`):
+  V2-Lauf **2704 bestanden / 1 Fehler / 35 Skips** (2740 Fälle), Eingaben unverändert.
+  Der 1 Fehler ist ein **dokumentiertes Umgebungs-Artefakt** (Andreas-Entscheidung A):
+  `test_fixed_controller_requires_separate_approval_and_fixed_runtime` prüft die
+  Interpreter-Guard, die nur in einem Nicht-Trainings-Interpreter greift — in der
+  Ap3-Umgebung (der Trainings-Interpreter selbst) ist ihre Prämisse umgekehrt.
+  Die Eigenschaft ist in den AP9.4-Nicht-Trainings-Suiten grün bewiesen. Keine
+  Produkt-/Code-Schwäche; 13 vorherige Workbench-Fehler waren ein Harness-Bug
+  (Node fehlte im PATH), behoben.
+- **Worker + echte begrenzte Fits** (Budget **2/2**, keine automatischen
+  Wiederholungen): `control_worker` mit `umask 077`, fester Ap3-Interpreter.
+  Job 1 `weight_decay 0.0001→0.001` → Run completed (~44 s); Job 2
+  `learning_rate 0.001→0.002` → Run completed. Je `mlp` + `ridge_control` + `sma`.
+  Die Queue enthält zusätzlich **8 synthetische, nie trainierte Jobs** (alle
+  `cancelled`, `run_id`/`started_at` null) aus den Browser-Lebenszyklus-Tests —
+  kein zusätzlicher Fit, kein Budgetverbrauch.
+  `test_metrics_computed: False` — in diesen beiden Läufen wurde **keine neue
+  2025-Auswertung** berechnet; der in AP8C bereits beobachtete 2025-Finaltest
+  bleibt damit beobachtet und wird durch diese Läufe nicht „unbenutzt". Kein
+  profitabler Modellvorteil; alle net-Werte negativ (Kosten dominiert).
+- **D2-Rechte-Verifikation (Pflicht-Nachweis):** alle vom Worker geschriebenen
+  Run-/Queue-Dateien **0600/0700**, keine Gruppen-/Fremdrechte.
+- **Browser-Abnahme auf dem Live-System** (`browser/acceptance.json`, **74/74**):
+  echter LAN-Source-Pfad (10.10.1.136), Draft→Vorschau→Submit→Jobs→Cancel→
+  Ergebnisvergleich **beider** echter Jobs (WD+LR) bei **1440/390/320** mit
+  Result-API-Bindung (Run-Identität + exakte Diff-Werte), Reload-Persistenz,
+  echtes sanitisiertes Fehler-Element, kein horizontaler Overflow, **kein
+  Gewinner/Ranking**, cumulative QA-Fehlerprüfung über alle Seiten leer.
+  Visuelle ScreenShot-Prüfung durch den Parent. (Erste Fassung 34/34 hatte nach
+  Closure-Review C1–C3: QA-Fehler nur letzte Seite, nur WD-Job/Feldname, lasche
+  Fehler-Prüfung — alles verstärkt auf 74 Checks.)
+- **Zweiter Heimnetz-Host** (docker-01, 10.10.1.20): Control + Viewer positiv
+  (HTTP 200) über echten LAN-Pfad; fremder Host-Header → 400.
+
+**Worker-Anomalie (dokumentiert, behoben):** die ersten zwei CLI-Worker-Aufrufe
+scheiterten VOR jeder Verarbeitung an nicht-kanonischer Approval-Config
+(`jobs._read`: „queue JSON must use canonical bytes"). Fix: Config via
+`registry_api._encode` kanonisch (0600). Danach Exit 0. Kein Job transitioniert,
+kein Budget verloren.
+
+**Grenzen:** keine persönliche VPN-/Handy-Abnahme (Nutzer-Gate AP9.6, offen);
+Chromium-Reap-Nachweisgrenze besteht; Same-UID ist keine Sandbox; der statische
+Header „Aufträge · AP9.3" in `job_controls.html` ist ein festes Label (cosmetisch).
+Kein Commit/Push/Deploy aus AP9.5 hinaus (AP9.4-Commit `b5e7597` ist bereits
+auf origin/main; weitere Git-Abschlüsse separater Freigabe).
+
+**Historischer Verlauf:** Die folgenden früheren Stände (AP9.4-Abnahme,
+AP9.3-Fixes, HTTP409-Diagnose etc.) bleiben als datierte Nachweise erhalten;
+sie werden durch diese AP9.5-Bilanz nicht aufgehoben, sondern setzen sie fort.
+
+---
+
+## AP9.4 — lokal technisch geprüft — 22. Dezember 2026
 
 Andreas hat die restlichen Abnahmeschritte ausdrücklich beauftragt
 (`1584894596716961843`). Frische, **seriell ausgeführte** Gesamtgates auf dem
