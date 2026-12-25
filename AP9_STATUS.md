@@ -1,5 +1,48 @@
 # AP9 — aktueller Lieferstand
 
+## AP9.7 — menschenlesbare Auftrags-Labels — 25. Dezember 2026, 22:16 UTC: committet, gepusht, deployed
+
+Andreas konnte 32-Stellen-Job-IDs in UI/Auswahl nicht unterscheiden
+(`1586104558398996660`) und den Umbau freigegeben (`1586108008046403709`).
+Commit `846f5a0` auf `origin/main`; Wheel `54a30b97…` in Control- + Web-Env
+installiert (Bytes == committed Tree), Backup `releases/pre-ap97-20261225T221528Z`,
+Control-Dienst neu gestartet (PID 686557), Viewer unverändert (PID 385472).
+
+**Geliefert:** Jobs tragen beim Einreichen den Entwurfs-Namen + eine normalisierte
+Einzel-Änderungszusammenfassung (kanonische Plain-JSON-Metadata, graceful
+Degradation); die Auftragsliste rendert Karten (Name/Short-ID-Fallback,
+Status-Badge, Änderungszeile, Datum/Dauer, abgebrochene gebündelt, neueste
+zuerst); Ergebnis-Auswahl + Überschrift nutzen den Namen. Legacy-Metadata
+bleibt kompatibel; alle Guards (Cancel-Regex, CSRF, comparison_url-Exaktmatch,
+Polling-Sequenz, kein Gewinner/Ranking) unverändert; Harness-Prüfung rekursiv
+und tag-bewusst verstärkt.
+
+**Gates:** RED 3 Tests → GREEN (11/11 fokussiert); delegierte Implementierung
+(Qwen); Review Runde 1 FAIL (2 Blocker: Harness zu seicht; Epoch-Datum-Fallback)
+→ behoben → Review Runde 2 PASS; Node-Harness 6/6; **Volle Control-Suite
+3208 bestanden / 26 Skips / 148 Subtests, Exit 0** (kanonisch `PYTHONPATH=src`).
+Core nachweislich unbetroffen (Import-Oberfläche: `control_jobs` nur in
+control_worker/control_web; statische Dateien nur control_web/control_drafts).
+
+**Umgebungs-Belege (ehrlich dokumentiert):** (1) `test_neural_experiment`
+schlägt unter bare pytest fehl, weil der Lock-Pfad `Path(__file__).parents[2]`
+aus site-packages nicht auflösbar ist — vorbestehend, unabhängig von AP9.7
+(`experiment_pipeline.py` bytegleich in beiden Bäumen); mit `PYTHONPATH=src`
+grün. (2) Der Worker-Dienst loggte zwei isolierte „pass failed (1/5 consecutive)"
+(21:04, 21:58 UTC) — konsistent mit Konflikten auf der gemeinsamen Host-Lease
+gegen echte Worker-Tests laufender Suiten; selbstheilend, kein Job blockiert
+(Queue ohne queued-Einträge), Guard-Streak max 1/5, Dienst seither >30 stille
+Erfolgs-Pässe.
+(3) Zwischenstand vor Deploy: venv-site-packages hatte Vor-Fix-jobs.js (Sync-
+Lücke des Parent) → Source-Identitäts-Check (Draft vs. aktuell) schlug korrekt
+fehl; Trees jetzt byte-identisch, Deploy-Bytes verifiziert.
+
+**Hinweis für Andreas:** Bestehende Jobs haben keine Namen (Legacy-Metadata)
+→ Short-ID-Fallback; neue Entwürfe zeigen den eingegebenen Namen. Browser
+hart neu laden (gespeichertes altes JS).
+
+---
+
 ## Vorrangige Bilanz — 25. Dezember 2026, Abend: AP9.6 persönliche Abnahme bestanden; Worker für echte Runs freigegeben
 
 Andreas hat die persönliche VPN-/Handy-Abnahme bestätigt („Sieht gut aus",
