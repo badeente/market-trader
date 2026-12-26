@@ -1,5 +1,24 @@
 # AP9 — aktueller Lieferstand
 
+## Nachtrag AP9.7b/c — 26. Dezember 2026: Legacy-Namen, RecursionError-Fix, Hypothese in Details
+
+Andreas wollte die vergebenen Namen aller Runs sehen (`1586342904039735326`)
+und dann die Hypothese statt der Job-ID in den Details (`1586350646433523788`).
+Commits `6705ad0` (Namen-Recovery aus der eigenen config.json, read-only),
+`8484aac` (Review-Blocker: RecursionError im Fallback-Tuple), `10f0433`
+(Hypothese in Metadata + Details; Job-ID nur noch als data-job-id/interne
+Text-Eigenschaft) — alle auf origin/main; Wheel `225e889d…` deployed
+(Bytes == Tree), Backups `pre-ap97b-…`/`pre-ap97c-…`, Control neu gestartet,
+Viewer unverändert.
+
+**Gates:** fokussiert 15/15, Node-Harnesses 6/6 (inkl. gefrorener AP9.3-Stale-
+Response-Regression), unabhängiges Review PASS (0 Befunde), **Volle Control-
+Suite 3212 bestanden / 26 Skips / 148 Subtests, Exit 0** (finale Bytes,
+`PYTHONPATH=src`). Live verifiziert: alle 4 Legacy-Jobs liefern Name +
+Hypothese über die API.
+
+---
+
 ## AP9.7 — menschenlesbare Auftrags-Labels — 25. Dezember 2026, 22:16 UTC: committet, gepusht, deployed
 
 Andreas konnte 32-Stellen-Job-IDs in UI/Auswahl nicht unterscheiden
