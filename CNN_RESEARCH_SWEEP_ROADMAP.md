@@ -20,6 +20,35 @@ Andreas' PC/GPU; das Backtest-/Vergleichsfundament bleibt in market-trader.
 - **Digest-Ziel:** Discord (Start); später optional report-Seite.
 - **Repo-Frage:** offen. Empfehlung siehe „Repo-Grenze" unten.
 
+## Liste der Möglichkeiten (alle Varianten — festgehalten)
+
+Andreas (26.12.): **alle Varianten sollen auf der Liste der Möglichkeiten sein.**
+Vollständige Enumeration — nichts vorm Wegnehmen; die Auswahl fällt später
+empirisch per Sweep, nicht durch Streichen.
+
+**Modell-Familien:**
+- CNN (Kerzen-Bild) — **erster Kandidat**
+- RNN / LSTM / GRU (Kerzen-Sequenz mit Gedächtnis)
+- Transformer (Attention über Kerzen-/Snapshot-Sequenz)
+- Hybride (z. B. CNN-Bild-Encoder + sequenzieller Head; Bild + numerisch)
+- Multi-Input: Multi-Scale-Bilder (z. B. 8/50/100 Kerzen), Bild + Tabelle/numerisch, zusätzliche Kanäle
+
+**Input-Parameter (was das Modell sieht):**
+- Fenstergröße N (Kerzenzahl): 8…100 (sweepen)
+- EMA-Overlays: keine / 1 / mehrere (z. B. 25, 50, 100)
+- Volume pro Kerze: ja/nein (Kanal oder Overlay)
+- Normalisierung, Farbmapping, Bildgröße
+- Horizon (Vorwärts-Rendite-Zeitfenster)
+
+**Trainings-Parameter (wie das Modell lernt):**
+- Loss: MSE / Huber / Klassifikation (up/down/flat) / custom (Richtungs-/Volatilitäts-Gewichtung)
+- Learning-Rate, Batch-Size, Epochen, Patience
+- Modell-Größe (Hidden-Units, Schichten), Ensemble
+- Seed-Politik
+
+**Vergleichbarkeit:** jede Kombination = eigene Signatur; Runs einer Gruppe
+teilen Daten/Splits/Seed/Budget; 2025-Holdout bleibt unangetastet.
+
 ## Phase 0 — Messen (kein Risk)
 
 - Dauer + Ressourcen eines **einen** CNN-Runs auf diesem Rechner messen
@@ -82,6 +111,45 @@ Design-Grundsätze:
   Schnittstelle Queue/Job/Ergebnis bleibt identisch); verteilt über mehrere
   Abende oder kontinuierlich.
 - Größere Grids erst, wenn Phase 0–3 auf dem Server stabil durchlaufen.
+
+## Erster Sweep (CNN) — Voraussetzungen & Vorbereitung
+
+Beurteilt aus dem Code — was vorbereitet sein muss, **bevor** tatsächlich
+trainiert werden kann:
+
+1. **Bild-Pipeline entsperren (größter Punkt = Phase 1):** Die CNN/Image-
+   Pipeline ist aktuell auf **lookback=8, horizon=2 festgenagelt** und **lehnt
+   andere Werte ab** (`image_training_data.py:122-123`), plus festes
+   **256×192-Pixel-Grid** (`chart_images.py:17`). Um N (Kerzenzahl) zu sweepen:
+   lookback_bars/horizon_bars im Bild-Pfad entsperren **und** das Rendering an
+   variables N anpassen (skalieren / variables Grid). EMA-Overlays + Volume als
+   Kanäle/Overlays ergänzen (ebenfalls Phase 1).
+   - Hinweis: Die *nicht-Bild*-Trainingspfade parametrisieren lookback/horizon
+     bereits (`experiment_config.py`) — nur der Bild/CNN-Pfad ist verriegelt.
+2. **Signatur je Input-Kombi:** `image_input_recipe`/`image_key` müssen
+   N/EMA/Volume/Normalisierung abbilden → jede Kombination = versionierte
+   Signatur (Vergleichbarkeit + Gruppierung).
+3. **Frisches CNN pro Variante:** Das AP7-CNN ist ein frozen Forschungs-Artefakt
+   (auf 2021–2024 versiegelt). Für Sweeps wird pro Variante ein **frisches CNN**
+   über `image_experiment_pipeline` (train + validate + backtest) trainiert —
+   nicht das frozen Modell.
+4. **Phase-0-Messung:** Dauer eines CNN-Runs auf der Ziel-Plattform messen →
+   Nacht-Budget („so viele wie reinpassen"). Auf dem i5: kleiner
+   Validierungs-Sweep; auf Andreas' PC: größer.
+5. **Sweep-Orchestrierung:** Variant-Jobs in die bestehende Queue/Worker
+   (Budget-Cap, resumierbar, keine Auto-Retries). Ggf. Sweep-Manager oder
+   Andreas' Agent via Control-API.
+6. **Digest-Generator:** Discord-Morgendigest (Parameter-Effekt-Tabellen,
+   vergleichbare Gruppen, Vorschläge für die nächste Nacht).
+7. **Baseline + Holdout-Disziplin:** Referenz-Run (aktuelles Default) als
+   Baseline; 2025 unangetastet; Vergleichbarkeits-Signaturen.
+8. **(Später) Modell-Familie-Erweiterung:** RNN/Transformer/Hybride/Multi-Input
+   als zusätzliche Varianten, sobald der CNN-Loop bewiesen ist.
+
+**Reihenfolge-Vorschlag:** (1)+(2) Bild-Pipeline parametrisieren → (4)
+Run-Dauer messen → (3)+(5) frisches-CNN-Trainpfad + Sweep-Orchestrierung →
+(6) Digest → erster kleiner CNN-Sweep (z. B. N-Sweep) als Loop-Validierung →
+dann scale auf Andreas' PC + weitere Familien.
 
 ## Compute & Modell-Familie (Entscheid 26.12.)
 
