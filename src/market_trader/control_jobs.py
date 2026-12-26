@@ -341,12 +341,15 @@ class JobControl:
             # AP9.7b: legacy jobs predate name metadata; recover the draft name
             # from the job's own bounded canonical config record (read-only,
             # fail-closed: any read/validation problem degrades to None).
+            # RecursionError (RuntimeError) is caught explicitly: a deeply
+            # nested but under-size-limit config can raise it during decoding
+            # before the reader's depth bound, and must not escape _public.
             try:
                 config = jobs._read(self.queue / record['job_id'] / 'config.json')
                 recovered = config.get('name') if type(config) is dict else None
                 if type(recovered) is str and 0 < len(recovered.strip()) <= 100:
                     name = recovered
-            except (ValueError, KeyError, TypeError, OSError):
+            except (ValueError, KeyError, TypeError, OSError, RecursionError):
                 pass
         result = None
         if (self.policy.get('CONTROL_STAGE') == 'AP9.4'
