@@ -337,6 +337,17 @@ class JobControl:
                     and type(listed[0]['field']) is str and listed[0]['field']
                     and _label_value_ok(listed[0]['left']) and _label_value_ok(listed[0]['right'])):
                 changes = listed
+        if name is None and type(record.get('job_id')) is str:
+            # AP9.7b: legacy jobs predate name metadata; recover the draft name
+            # from the job's own bounded canonical config record (read-only,
+            # fail-closed: any read/validation problem degrades to None).
+            try:
+                config = jobs._read(self.queue / record['job_id'] / 'config.json')
+                recovered = config.get('name') if type(config) is dict else None
+                if type(recovered) is str and 0 < len(recovered.strip()) <= 100:
+                    name = recovered
+            except (ValueError, KeyError, TypeError, OSError):
+                pass
         result = None
         if (self.policy.get('CONTROL_STAGE') == 'AP9.4'
                 and record.get('status') == 'completed' and record.get('run_id')):

@@ -3,7 +3,10 @@
 Server contract: a submitted job's public item carries the draft name and a
 plain-JSON single-change summary; reconcile accepts both legacy (submission_key
 only) and extended metadata; invalid label data degrades to None, never crashes.
+Legacy jobs without name metadata recover the name from their own bounded
+canonical config record (read-only fallback).
 """
+import os
 import pytest
 from uuid import uuid4
 pytest.importorskip('flask')
@@ -81,3 +84,33 @@ def test_public_degrades_invalid_label_data_to_none(tmp_path, approved_parent):
     public2 = control._public(row, record2)
     assert public2['name'] == 'Fine'
     assert public2['changes'] == [{'field': 'model.batch_size', 'left': 128, 'right': 256}]
+
+
+def test_legacy_job_name_recovered_from_own_config_record(tmp_path, approved_parent):
+    app, values = setup_app(tmp_path, approved_parent)
+    control = JobControl(DraftStore(values['CONTROL_STATE_ROOT']), values['CONTROL_WORK_ROOT'],
+                         [approved_parent[0]], values)
+    job_id = 'job-' + 'c' * 32
+    job_dir = control.queue / job_id
+    job_dir.mkdir(mode=0o700, parents=True)
+    from market_trader import experiment_registry as registry_api
+    config_path = job_dir / 'config.json'
+    config_path.write_bytes(registry_api._encode({'name': 'Weight decay von 0.0001 auf 0.001', 'seed': 7}))
+    os.chmod(config_path, 0o600)
+    row = ('key-1', b'identity', 123.0, '2026-12-25', 'completed', job_id, 'sha-1', 'run-1')
+    record = dict(job_id=job_id, status='completed',
+                  created_at='2026-12-25T10:00:00+00:00', started_at=None, finished_at=None,
+                  cancel_requested=False, termination={},
+                  metadata={'submission_key': 'key-1'})  # legacy: no name in metadata
+    public = control._public(row, record)
+    assert public['name'] == 'Weight decay von 0.0001 auf 0.001'
+    assert public['changes'] is None
+    # A corrupt config record degrades to None, never crashes.
+    config_path.write_bytes(b'not canonical json')
+    public2 = control._public(row, record)
+    assert public2['name'] is None
+    # A missing job directory degrades to None as well.
+    import shutil
+    shutil.rmtree(job_dir)
+    public3 = control._public(row, record)
+    assert public3['name'] is None
