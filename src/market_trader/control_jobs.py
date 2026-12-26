@@ -299,7 +299,7 @@ class JobControl:
         if record is None:
             return dict(submission_id=row[0], job_id=row[5],
                         status='rejected' if row[4] == 'rejected' else 'unresolved', cancel_requested=False,
-                        result=None, budget=dict(BUDGET), name=None, changes=None)
+                        result=None, budget=dict(BUDGET), name=None, hypothesis=None, changes=None)
         termination = record.get('termination') or {}
         stamps = {}
         try:
@@ -326,19 +326,22 @@ class JobControl:
             return self._public(row)
         # AP9.7: human-readable labels degrade to None; no other field changes.
         metadata = record.get('metadata')
-        name = changes = None
+        name = hypothesis = changes = None
         if type(metadata) is dict:
             candidate = metadata.get('name')
             if type(candidate) is str and 0 < len(candidate.strip()) <= 100:
                 name = candidate
+            hypo = metadata.get('hypothesis')
+            if type(hypo) is str and 0 < len(hypo.strip()) <= 500:
+                hypothesis = hypo
             listed = metadata.get('changes')
             if (type(listed) is list and len(listed) == 1 and type(listed[0]) is dict
                     and set(listed[0]) == {'field', 'left', 'right'}
                     and type(listed[0]['field']) is str and listed[0]['field']
                     and _label_value_ok(listed[0]['left']) and _label_value_ok(listed[0]['right'])):
                 changes = listed
-        if name is None and type(record.get('job_id')) is str:
-            # AP9.7b: legacy jobs predate name metadata; recover the draft name
+        if (name is None or hypothesis is None) and type(record.get('job_id')) is str:
+            # AP9.7b/c: legacy jobs predate name/hypothesis metadata; recover them
             # from the job's own bounded canonical config record (read-only,
             # fail-closed: any read/validation problem degrades to None).
             # RecursionError (RuntimeError) is caught explicitly: a deeply
@@ -346,9 +349,15 @@ class JobControl:
             # before the reader's depth bound, and must not escape _public.
             try:
                 config = jobs._read(self.queue / record['job_id'] / 'config.json')
-                recovered = config.get('name') if type(config) is dict else None
-                if type(recovered) is str and 0 < len(recovered.strip()) <= 100:
-                    name = recovered
+                if type(config) is dict:
+                    if name is None:
+                        recovered = config.get('name')
+                        if type(recovered) is str and 0 < len(recovered.strip()) <= 100:
+                            name = recovered
+                    if hypothesis is None:
+                        recovered_h = config.get('hypothesis')
+                        if type(recovered_h) is str and 0 < len(recovered_h.strip()) <= 500:
+                            hypothesis = recovered_h
             except (ValueError, KeyError, TypeError, OSError, RecursionError):
                 pass
         result = None
@@ -360,7 +369,7 @@ class JobControl:
                     created_at=record['created_at'], started_at=record['started_at'],
                     finished_at=record['finished_at'], cancel_requested=record['cancel_requested'],
                     budget=dict(BUDGET), cpu_seconds=cpu, elapsed_seconds=elapsed,
-                    result=result, name=name, changes=changes)
+                    result=result, name=name, hypothesis=hypothesis, changes=changes)
 
     def _copy_parent(self, entry):
         from .control_web import _bounded_parent
@@ -510,11 +519,16 @@ class JobControl:
                                          (directory.name, key)).rowcount
                     if changed != 1:
                         reject()
-            # AP9.7: draft name plus a normalized single-change summary. A broken
-            # label never sinks a submission; metadata degrades toward the key alone.
+            # AP9.7: draft name, hypothesis and a normalized single-change summary.
+            # A broken label never sinks a submission; metadata degrades toward the
+            # key alone.
             metadata = {'submission_key': key}
             try:
                 metadata['name'] = private['public']['name']
+            except (KeyError, TypeError):
+                pass
+            try:
+                metadata['hypothesis'] = private['public']['hypothesis']
             except (KeyError, TypeError):
                 pass
             try:

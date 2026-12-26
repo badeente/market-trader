@@ -150,3 +150,50 @@ def test_legacy_name_recovery_fail_closed_and_precedence(tmp_path, approved_pare
     config_path.write_bytes(registry_api._encode({'name': 'Config name', 'seed': 1}))
     os.chmod(config_path, 0o600)
     assert control._public(row, good_meta)['name'] == 'Metadata name'
+
+
+def test_hypothesis_exposed_and_recovered(tmp_path, approved_parent):
+    app, values = setup_app(tmp_path, approved_parent)
+    control = JobControl(DraftStore(values['CONTROL_STATE_ROOT']), values['CONTROL_WORK_ROOT'],
+                         [approved_parent[0]], values)
+    job_id = 'job-' + 'e' * 32
+    job_dir = control.queue / job_id
+    job_dir.mkdir(mode=0o700, parents=True)
+    from market_trader import experiment_registry as registry_api
+    config_path = job_dir / 'config.json'
+    config_path.write_bytes(registry_api._encode({'name': 'N', 'hypothesis': 'Gröserer batch was passiert?', 'seed': 1}))
+    os.chmod(config_path, 0o600)
+    row = ('key-1', b'identity', 123.0, '2026-12-25', 'completed', job_id, 'sha-1', 'run-1')
+    # Legacy job (no metadata name/hypothesis): both recovered from the config record.
+    legacy = dict(job_id=job_id, status='completed',
+                  created_at='2026-12-25T10:00:00+00:00', started_at=None, finished_at=None,
+                  cancel_requested=False, termination={}, metadata={'submission_key': 'key-1'})
+    public = control._public(row, legacy)
+    assert public['name'] == 'N'
+    assert public['hypothesis'] == 'Gröserer batch was passiert?'
+    # Metadata hypothesis wins over config; invalid hypothesis degrades to None.
+    meta_h = dict(legacy, metadata={'submission_key': 'key-1', 'name': 'N', 'hypothesis': 'From metadata'})
+    assert control._public(row, meta_h)['hypothesis'] == 'From metadata'
+    bad_h = dict(legacy, metadata={'submission_key': 'key-1', 'name': 'N', 'hypothesis': 12345})
+    config_path.write_bytes(registry_api._encode({'name': 'N', 'hypothesis': 'Config hypo', 'seed': 1}))
+    os.chmod(config_path, 0o600)
+    # invalid metadata hypothesis falls through to the config recovery
+    assert control._public(row, bad_h)['hypothesis'] == 'Config hypo'
+    # record-None projection carries hypothesis=None
+    none_public = control._public(row)
+    assert none_public['hypothesis'] is None
+
+
+def test_submit_carries_hypothesis_in_metadata(tmp_path, approved_parent):
+    app, values = setup_app(tmp_path, approved_parent)
+    client = app.test_client()
+    draft = post(client, '/control/api/v1/drafts', token(client), json=request_payload())
+    assert draft.status_code == 201, draft.text
+    public_draft = draft.json['data']
+    result = submit(client, dict(draft_id=public_draft['draft_id'],
+                                 review_sha256=public_draft['review_sha256'],
+                                 acknowledged=True, idempotency_key=str(uuid4())))
+    assert result.status_code == 202, result.text
+    data = result.json['data']
+    assert data['name'] == request_payload()['name']
+    assert data['hypothesis'] == request_payload()['hypothesis']

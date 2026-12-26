@@ -31,6 +31,7 @@ footer { color: #c1ccdc; line-height: 1.6; }
 .ap97-meta { margin: .1rem 0; color: #9fb0c8; font-size: .85rem; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .ap97-details { min-width: 0; max-width: 100%; }
 .ap97-details > summary { cursor: pointer; color: #9fb0c8; }
-.ap97-details code { display: inline-block; margin-top: .25rem; padding: .2rem .45rem; max-width: 100%; border: 1px solid #33415c; border-radius: .35rem; background: #101725; color: #c1ccdc; font-size: .8rem; overflow-wrap: anywhere; word-break: break-all; }
+.ap97-hypothesis { margin: .3rem 0 0; min-width: 0; max-width: 100%; color: #c1ccdc; font-size: .9rem; line-height: 1.45; overflow-wrap: anywhere; }
+.ap97-details > code { display: inline-block; margin-top: .25rem; padding: .2rem .45rem; max-width: 100%; border: 1px solid #33415c; border-radius: .35rem; background: #101725; color: #c1ccdc; font-size: .8rem; overflow-wrap: anywhere; word-break: break-all; }
 .ap97-cancelled { min-width: 0; max-width: 100%; margin: .6rem 0; }
 .ap97-cancelled > summary { cursor: pointer; color: #9fb0c8; }

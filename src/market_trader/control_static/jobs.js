@@ -79,9 +79,11 @@
       const card = job => {
         const item = document.createElement('li');
         item.className = 'ap97-card';
-        // The full identifier stays on the item's own text property (read by the
-        // AP9.3 stale-response regression); the visible card repeats it in <details>.
+        // Internal identity: the full job id stays on the item's own text property
+        // (read by the AP9.3 stale-response regression) and as a data attribute;
+        // the visible card shows the hypothesis in <details> instead of the id.
         item.textContent = String(job.job_id || job.submission_id || '');
+        item.dataset.jobId = String(job.job_id || job.submission_id || '');
         const jobId = /^job-[0-9a-f]{32}$/.test(String(job.job_id)) ? String(job.job_id) : '';
         if (jobId && ['queued', 'running'].includes(job.status)) {
           active = true;
@@ -141,11 +143,14 @@
           result.textContent = 'Ergebnis ansehen';
           item.appendChild(result);
         }
-        const details = document.createElement('details'); details.className = 'ap97-details';
-        const summary = document.createElement('summary'); summary.textContent = 'Details';
-        const code = document.createElement('code'); code.textContent = String(job.job_id || job.submission_id || '');
-        details.appendChild(summary); details.appendChild(code);
-        item.appendChild(details);
+        const hypo = typeof job.hypothesis === 'string' ? job.hypothesis.trim() : '';
+        if (hypo) {
+          const details = document.createElement('details'); details.className = 'ap97-details';
+          const summary = document.createElement('summary'); summary.textContent = 'Details';
+          const hp = document.createElement('p'); hp.className = 'ap97-hypothesis'; hp.textContent = hypo;
+          details.appendChild(summary); details.appendChild(hp);
+          item.appendChild(details);
+        }
         // Real DOM: detach the redundant anchor text node; stub DOMs keep the property.
         if (typeof item.removeChild === 'function' && item.firstChild) item.removeChild(item.firstChild);
         return item;
