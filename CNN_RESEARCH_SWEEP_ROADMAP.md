@@ -83,6 +83,27 @@ Design-Grundsätze:
   Abende oder kontinuierlich.
 - Größere Grids erst, wenn Phase 0–3 auf dem Server stabil durchlaufen.
 
+## Compute & Modell-Familie (Entscheid 26.12.)
+
+- **Aktuell:** kleiner i5 (Laptop) — zu schwach für ernsthaftes Training;
+  bleibt für Entwicklung/Control/Vergleich (das bestehende Fundament).
+- **Ziel-Plattform (langfristig):** Andreas' PC — Ryzen 9 7950X3D (16 Kerne),
+  64 GB RAM, AMD RX 7900 XTX (24 GB VRAM). **Training wandert dorthin;** auf
+  dem i5 läuft kein ernsthaftes Training („würde kein Sinn machen").
+- **AMD-GPU-Hinweis:** PyTorch läuft auf der RX 7900 XTX via **ROCm**
+  (RDNA3/gfx1100, in aktuellen ROCm-/PyTorch-Versionen unterstützt) — **kein
+  CUDA**. Setup-Aufwand einplanen. 24 GB VRAM reichen für deutlich größere
+  Modelle/Ensembles locker (das aktuelle CNN hat ~5,4k Parameter); 16 Kerne +
+  64 GB = stark für Daten-Pipeline, parallele Runs und CPU-Fallback.
+- **Modell-Familie ist offen — Entscheidung empirisch:** Auf der Ziel-
+  Plattform ist Rechenpower **nicht** der Engpass. „CNN vs. RNN/LSTM vs.
+  Transformer vs. Hybride vs. Multi-Input" wird **nicht geraten, sondern per
+  Sweeps gemessen** (gleiche Daten/Splits, 2025-Holdout, Vergleichbarkeits-
+  Regeln). Der Engpass wird Forschungs-Design (Datenqualität, Labels,
+  Validierungs-Disziplin, kein Lookahead/Overfitting), nicht Hardware.
+- **Konsequenz:** Das Sweep-/Vergleichs-Fundament (market-trader) bleibt
+  plattform-unabhängig; nur der Worker/Trainings-Ort wandert auf Andreas' PC.
+
 ## Anwendung/Inferenz-Loop (Deployment — Brainstorming)
 
 - Ziel-Form: **neue Candle fertig → Fenster (Historie) bauen → Bild rendern →
