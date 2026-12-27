@@ -1,14 +1,15 @@
-"""Phase-1 v2 training-recipe integration tests (contract F2/F8, B8 metric).
+"""Phase-1 v2 training-recipe integration tests (contract F2/F5/F8, B8 metric).
 
-RED by design: target the NEW `market_trader.cnn_v2_training` module, which
-binds the v2 spec-driven model to the cohort/target/split infrastructure so a
-Serie-1 ablation run can be produced. Gated with the repo's `requires_torch`
-skip-if pattern (training fits need Torch; the ap3 venv runs them).
+GREEN against `market_trader.cnn_v2_training`. Gated with the repo's
+`requires_torch` skip-if pattern (training fits need Torch; ap3 venv runs them).
+
+Eligibility (Andreas decision A): a cohort row is usable only if it has at
+least `min_history` causal candles. For a fair comparison BOTH arms are built
+with the SHARED threshold (max ema_periods), so they consume the exact same
+eligible rows and no arm sees a degraded/warm-up EMA. The recipe is strict
+(no fallback EMA): an ineligible row that slips through raises.
 
 These tests use a SYNTHETIC in-memory cohort — no real dataset, no real Fit.
-They prove the recipe composes: v2 inputs (render+tensor+EMA) -> bounded fit ->
-validation-MSE evaluation (primary metric, B8) -> sealed report binding the
-spec signature. The frozen v1 path and the 2025 test holdout stay untouched.
 """
 import importlib.util
 from datetime import datetime, timedelta, timezone
@@ -33,7 +34,7 @@ def _spec(**over):
     return base
 
 
-def _candles(n=80, start=Decimal("100")):
+def _candles(n=100, start=Decimal("100")):
     from market_trader.domain import Candle
     epoch = datetime(2021, 1, 1, tzinfo=timezone.utc)
     out = []
@@ -41,11 +42,10 @@ def _candles(n=80, start=Decimal("100")):
         ot = epoch + timedelta(minutes=15 * i)
         ct = ot + timedelta(minutes=15)
         close = start + Decimal(i % 7)  # wiggle so targets are non-constant
-        out.append(Candle(
-            instrument="deuidxeur", interval=timedelta(minutes=15),
-            open_time=ot, close_time=ct, available_at=ct,
-            open=close - Decimal("0.5"), high=close + Decimal("0.5"),
-            low=close - Decimal("1"), close=close, volume=Decimal("1")))
+        out.append(Candle(instrument="deuidxeur", interval=timedelta(minutes=15),
+                          open_time=ot, close_time=ct, available_at=ct,
+                          open=close - Decimal("0.5"), high=close + Decimal("0.5"),
+                          low=close - Decimal("1"), close=close, volume=Decimal("1")))
     return tuple(out)
 
 
@@ -68,18 +68,23 @@ class _Cohort:
         self.training = _Split(train, validation)
 
 
-def _synthetic_cohort(n_train=10, n_val=6):
-    candles = _candles(80)
-    rows = []
-    for i in range(n_train + n_val):
-        decision_at = candles[20 + i].close_time
-        # deterministic non-constant synthetic target (forward-return proxy)
-        target = float((i % 5) - 2) * 0.001
-        rows.append(_Row(decision_at, target))
-    return _Cohort(candles, rows[:n_train], rows[n_train:])
+def _row_at(candles, i):
+    return _Row(candles[i].close_time, float((i % 5) - 2) * 0.001)
 
 
-# --- v2 input building (stdlib; render + tensor + EMA reconcile) ---
+def _cohort_from(candles, train_idx, val_idx):
+    return _Cohort(candles, [_row_at(candles, i) for i in train_idx],
+                   [_row_at(candles, i) for i in val_idx])
+
+
+# Indices into _candles(100): history at candles[i] == i+1 causal candles.
+# >=50 => eligible under min_history=50 ; <50 => excluded.
+_ELIGIBLE_TRAIN = list(range(60, 70))   # history 61..70
+_ELIGIBLE_VAL = list(range(70, 76))     # history 71..76
+_INELIGIBLE_IDX = 20                    # history 21 (< 50)
+
+
+# --- v2 input building (strict; render + tensor + EMA reconcile) ---
 
 @requires_torch
 def test_v2_row_input_shapes_reconcile_with_architecture():
@@ -87,23 +92,64 @@ def test_v2_row_input_shapes_reconcile_with_architecture():
     from market_trader.cnn_v2_training import v2_row_input
     spec = _spec(n_candles=8)
     arch = derive_architecture(spec)
-    candles = _candles(80)
-    row = _Row(candles[-1].close_time, 0.002)
+    candles = _candles(100)
+    row = _row_at(candles, 70)  # eligible (history 71 >= 50)
     image_flat, numeric, target = v2_row_input(row, candles, spec)
     assert len(image_flat) == arch["flatten_size"]
     assert len(numeric) == arch["numeric_input_dim"]
-    assert target == pytest.approx(0.002)
+    assert target == pytest.approx(row.target_return)
 
 
 @requires_torch
-def test_build_v2_cache_split_dimensions():
+def test_v2_row_input_is_strict_no_fallback_for_insufficient_history():
+    from market_trader.cnn_v2_training import v2_row_input
+    spec = _spec(n_candles=8, ema_periods=(50,))
+    candles = _candles(100)
+    row = _row_at(candles, _INELIGIBLE_IDX)  # history 21 < 50
+    # strict ema_features must raise rather than fabricate a degraded EMA
+    with pytest.raises(ValueError):
+        v2_row_input(row, candles, spec)
+
+
+# --- eligibility (Andreas decision A) ---
+
+@requires_torch
+def test_build_v2_cache_split_dimensions_when_all_eligible():
     from market_trader.cnn_v2_training import build_v2_cache
-    cohort = _synthetic_cohort(n_train=10, n_val=6)
-    cache = build_v2_cache(cohort, _spec(n_candles=8))
+    candles = _candles(100)
+    cohort = _cohort_from(candles, _ELIGIBLE_TRAIN, _ELIGIBLE_VAL)
+    cache = build_v2_cache(cohort, _spec(n_candles=8), min_history=50)
     assert cache.row_count == 16
     assert cache.train_count == 10
-    image_flat, numeric, target = cache.row(0)
-    assert len(image_flat) > 0 and isinstance(target, float)
+    assert cache.excluded_count == 0
+
+
+@requires_torch
+def test_build_v2_cache_excludes_insufficient_history_rows():
+    from market_trader.cnn_v2_training import build_v2_cache
+    candles = _candles(100)
+    train_idx = [_INELIGIBLE_IDX] + _ELIGIBLE_TRAIN   # one row has history 21
+    cohort = _cohort_from(candles, train_idx, _ELIGIBLE_VAL)
+    cache = build_v2_cache(cohort, _spec(n_candles=8), min_history=50)
+    assert cache.excluded_count == 1
+    assert cache.row_count == 16          # 17 rows - 1 excluded
+    assert cache.train_count == 10        # 11 train - 1 excluded
+
+
+@requires_torch
+def test_both_arms_share_the_same_eligible_rows():
+    from market_trader.cnn_v2_training import build_v2_cache
+    candles = _candles(100)
+    cohort = _cohort_from(candles, _ELIGIBLE_TRAIN, _ELIGIBLE_VAL)
+    # shared threshold (max ema_periods across arms = 50) for BOTH arms
+    arm_candles = build_v2_cache(cohort, _spec(n_candles=8, ema_periods=()),
+                                 min_history=50)
+    arm_ema = build_v2_cache(cohort, _spec(n_candles=8, ema_periods=(50,)),
+                             min_history=50)
+    assert arm_candles.row_count == arm_ema.row_count == 16
+    # the EMA-free arm carries no numeric input; the EMA arm carries one value
+    assert len(arm_candles.row(0)[1]) == 0
+    assert len(arm_ema.row(0)[1]) == 1
 
 
 # --- bounded fit: deterministic, runs, produces training info ---
@@ -111,8 +157,9 @@ def test_build_v2_cache_split_dimensions():
 @requires_torch
 def test_fit_v2_model_is_deterministic_for_a_seed():
     from market_trader.cnn_v2_training import build_v2_cache, fit_v2_model
-    cohort = _synthetic_cohort(n_train=10, n_val=6)
-    cache = build_v2_cache(cohort, _spec(n_candles=8))
+    candles = _candles(100)
+    cohort = _cohort_from(candles, _ELIGIBLE_TRAIN, _ELIGIBLE_VAL)
+    cache = build_v2_cache(cohort, _spec(n_candles=8), min_history=50)
     spec = _spec(n_candles=8)
     m1, info1 = fit_v2_model(cache, cohort.training.train, cohort.training.validation,
                              spec, seed=0, epochs=2)
@@ -124,13 +171,14 @@ def test_fit_v2_model_is_deterministic_for_a_seed():
 
 
 @requires_torch
-def test_fit_v2_model_rejects_unbounded_or_empty_input():
+def test_fit_v2_model_rejects_empty_train_split():
     from market_trader.cnn_v2_training import build_v2_cache, fit_v2_model
-    cohort = _synthetic_cohort(n_train=10, n_val=6)
-    cache = build_v2_cache(cohort, _spec(n_candles=8))
+    candles = _candles(100)
+    cohort = _cohort_from(candles, _ELIGIBLE_TRAIN, _ELIGIBLE_VAL)
+    cache = build_v2_cache(cohort, _spec(n_candles=8), min_history=50)
     with pytest.raises(ValueError):
         fit_v2_model(cache, [], cohort.training.validation, _spec(n_candles=8),
-                     seed=0, epochs=1)  # empty train split
+                     seed=0, epochs=1)
 
 
 # --- validation evaluation: MSE is the primary metric (B8) ---
@@ -143,28 +191,27 @@ def test_v2_metrics_reports_validation_mse_as_primary():
     m = v2_metrics(points)
     assert m["row_count"] == 3
     assert "validation_mse" in m  # primary selection metric (B8)
-    # diagnostics are reported separately, not folded into the primary metric
-    assert "zero_return_mse" in m
+    assert "zero_return_mse" in m  # separate diagnostic, never folded in
 
 
-# --- sealed report binds the spec signature + survives reload validation ---
+# --- sealed report binds the spec signature ---
 
 @requires_torch
-def test_v2_report_binds_spec_signature_and_roundtrips():
+def test_v2_report_binds_spec_signature_and_records_architecture():
     from market_trader.cnn_v2_training import build_v2_cnn_report
     from market_trader.image_spec import input_signature
-    cohort = _synthetic_cohort(n_train=10, n_val=6)
+    candles = _candles(100)
+    cohort = _cohort_from(candles, _ELIGIBLE_TRAIN, _ELIGIBLE_VAL)
     spec = _spec(n_candles=8)
     report = build_v2_cnn_report(cohort, spec, seed=0, epochs=2)
     assert report["format"] == _V2_FORMAT
     assert report["spec_signature"] == input_signature(spec)
     assert "validation_mse" in report["validation"]
-    assert report["model"]["architecture"]  # architecture recorded
+    assert report["model"]["architecture"]
 
 
 @requires_torch
 def test_v1_training_path_is_untouched():
-    # the frozen v1 report/fit entrypoints must remain importable + unchanged
     from market_trader.image_neural import cnn_report  # noqa: F401
     from market_trader.image_neural_seeded import seeded_cnn_report  # noqa: F401
     assert True

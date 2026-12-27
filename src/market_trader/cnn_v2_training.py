@@ -17,7 +17,6 @@ Purely additive module: the frozen v1 path (``image_neural``,
 """
 import hashlib
 import json
-from decimal import Decimal, localcontext
 
 import torch
 
@@ -26,7 +25,7 @@ from market_trader.cnn_v2 import derive_architecture
 from market_trader.cnn_v2_model import CnnV2Model
 from market_trader.image_pixels_v2 import tensor_values
 from market_trader.image_spec import input_signature, validate_spec
-from market_trader.numeric_input import _ALPHA_PRECISION, ema_features
+from market_trader.numeric_input import ema_features
 
 _FORMAT = "market-trader.cnn-v2-validation.v1"
 
@@ -43,16 +42,23 @@ def _require_bounded(count: int, what: str) -> int:
     return count
 
 
+def _causal_history_count(candles, decision_at) -> int:
+    """Number of candles completed (close_time <= decision_at) — the causal
+    history available at the decision moment."""
+    return sum(1 for c in candles if c.close_time <= decision_at)
+
+
 def _ema_vector(candles, periods, decision_at) -> tuple[float, ...]:
     """Numeric EMA vector: the EMA value at the decision candle per period.
 
-    Uses ``numeric_input.ema_features`` and takes the LAST non-None entry
-    (the value at the most recent usable candle). When the causal history is
-    shorter than an EMA's warm-up, ``ema_features`` refuses to fabricate
-    values; this recipe then degrades deterministically to an SMA-seeded EMA
-    over ALL available closes (same recurrence, seed = mean of the usable
-    closes). That stays causal (only history completed by ``decision_at``)
-    and identical inputs always yield identical floats. Empty ``periods`` ->
+    Uses ``numeric_input.ema_features`` STRICTLY and takes the LAST non-None
+    entry (the value at the most recent usable candle). ``ema_features``
+    refuses to fabricate values when the causal history is shorter than an
+    EMA's warm-up, so this stays fail-closed: there is NO degraded fallback.
+    Row eligibility (Andreas decision A) guarantees every cached row has at
+    least ``max(ema_periods)`` causal candles, so the strict call never trips
+    for an eligible row; an ineligible row that slips through raises instead
+    of silently producing a wrong-length/warm-up EMA. Empty ``periods`` ->
     the empty tuple ('EMA off' arm of Serie 1).
     """
     periods = tuple(periods)
@@ -60,25 +66,7 @@ def _ema_vector(candles, periods, decision_at) -> tuple[float, ...]:
         return ()
     out = []
     for period in periods:
-        try:
-            series = ema_features(candles, (period,), decision_at)[period]
-        except ValueError:
-            # Insufficient causal warm-up: deterministic SMA-seeded fallback.
-            usable = [c.close for c in sorted(
-                (c for c in candles if c.close_time <= decision_at),
-                key=lambda c: (c.open_time, c.close_time))]
-            if not usable:
-                raise ValueError(
-                    f"no causal history for EMA period {period}: {decision_at}")
-            with localcontext() as ctx:
-                ctx.prec = _ALPHA_PRECISION
-                alpha = Decimal(2) / Decimal(period + 1)
-                one_minus_alpha = Decimal(1) - alpha
-                ema = sum(usable, Decimal(0)) / Decimal(len(usable))
-                for price in usable:
-                    ema = alpha * price + one_minus_alpha * ema
-            out.append(float(ema))
-            continue
+        series = ema_features(candles, (period,), decision_at)[period]
         last = next((v for v in reversed(series) if v is not None), None)
         if last is None:
             raise ValueError(f"EMA period {period} produced no values")
@@ -104,10 +92,11 @@ def v2_row_input(row, candles, spec: dict):
 class V2Cache:
     """In-memory cache of v2 row inputs, train-first then validation."""
 
-    def __init__(self, rows, train_count: int):
+    def __init__(self, rows, train_count: int, excluded_count: int = 0):
         self._rows = list(rows)
         self.row_count = len(self._rows)
         self.train_count = train_count
+        self.excluded_count = excluded_count  # rows dropped by eligibility (A)
 
     def row(self, i: int):
         if not 0 <= i < self.row_count:
@@ -115,23 +104,41 @@ class V2Cache:
         return self._rows[i]
 
 
-def build_v2_cache(cohort, spec: dict, *, cache_dir=None) -> V2Cache:
-    """Render+tensor+EMA every cohort row once; cache_dir is accepted for
-    forward compatibility but correctness never depends on persistence."""
+def build_v2_cache(cohort, spec: dict, *, min_history=None, cache_dir=None) -> V2Cache:
+    """Render+tensor+EMA every ELIGIBLE cohort row once.
+
+    Eligibility (Andreas decision A): a row is usable only if it has at least
+    ``min_history`` causal candles (close_time <= decision_at). For a fair
+    comparison pass the SHARED threshold — ``max(ema_periods)`` across the arms
+    being compared — so BOTH arms consume the exact same eligible rows and no
+    arm sees a degraded/warm-up EMA. When ``min_history`` is None it defaults
+    to the spec's own ``max(ema_periods)`` (0 for the EMA-free arm). Ineligible
+    rows are dropped and counted in ``excluded_count``; cache_dir is accepted
+    for forward compatibility but correctness never depends on persistence.
+    """
     del cache_dir  # persistence is optional; in-memory correctness suffices
     spec = validate_spec(spec)
+    if min_history is None:
+        min_history = max((int(p) for p in spec.get("ema_periods", ())), default=0)
+    min_history = int(min_history)
     candles = cohort.data.candles
     train_rows = list(cohort.training.train)
     validation_rows = list(cohort.training.validation)
-    total = _require_bounded(len(train_rows) + len(validation_rows),
-                             "v2 cohort")
+
+    def eligible(row):
+        return _causal_history_count(candles, row.decision_at) >= min_history
+
+    train_ok = [r for r in train_rows if eligible(r)]
+    validation_ok = [r for r in validation_rows if eligible(r)]
+    excluded = (len(train_rows) - len(train_ok)) + (len(validation_rows) - len(validation_ok))
+    total = _require_bounded(len(train_ok) + len(validation_ok), "v2 cohort")
     rows = []
-    for row in train_rows + validation_rows:
+    for row in train_ok + validation_ok:
         image_flat, numeric, target = v2_row_input(row, candles, spec)
         rows.append((image_flat, numeric, target))
     if len(rows) != total:
         raise ValueError("v2 cache construction lost rows")
-    return V2Cache(rows, train_count=len(train_rows))
+    return V2Cache(rows, train_count=len(train_ok), excluded_count=excluded)
 
 
 def _assemble(cache: V2Cache, indices, spec: dict):
