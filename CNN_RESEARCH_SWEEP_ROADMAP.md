@@ -21,7 +21,9 @@ Andreas' PC/GPU; das Backtest-/Vergleichsfundament bleibt in market-trader.
 - **Repo-Frage:** offen. Empfehlung siehe „Repo-Grenze" unten.
 - **Erster Arbeitsschritt (26.12.):** **Phase 1 zuerst** (Bild-Pipeline
   parametrisieren); **CNN ist die erste Modell-Familie.** Design-Forks A/B/C
-  offen — siehe „Erster Sweep (CNN) — Design-Forks".
+  **entschieden** (Skalierung; EMA sofort als Kanal; Volume als Kanal) —
+  siehe „Erster Sweep (CNN) — Design-Entscheide". Implementierung noch nicht
+  gestartet (wartet auf explizites Go).
 
 ## Liste der Möglichkeiten (alle Varianten — festgehalten)
 
@@ -154,7 +156,7 @@ Run-Dauer messen → (3)+(5) frisches-CNN-Trainpfad + Sweep-Orchestrierung →
 (6) Digest → erster kleiner CNN-Sweep (z. B. N-Sweep) als Loop-Validierung →
 dann scale auf Andreas' PC + weitere Familien.
 
-### Erster Sweep (CNN) — Design-Forks (offen — Andreas-Entscheid, 26.12.)
+### Erster Sweep (CNN) — Design-Entscheide (Andreas, 26.12.) — UMSETZUNG NOCH NICHT GESTARTET
 
 Befund aus dem Code: Die CNN-Architektur (`tiny_cnn_v1`) ist ein **frozen
 Policy** (nicht tuning-fähig, „deliberately not a tuning API"). Zwischen PNG
@@ -163,18 +165,30 @@ unterschiedlich große Bilder auf eine fixe CNN-Input-Shape normalisieren
 kann. `Candle` trägt bereits `volume: Decimal` (der Renderer ignoriert sie
 bewusst).
 
-- **Fork A (Layout):** gedeckelt-breite-skaliert + fixe Reduktion
-  (**Empfehlung**) vs. fixe Größe mit Dichte-Skalierung (bei N=100 sehr
-  dünne Kerzen).
-- **Fork B (EMA-Timing):** EMA erst in Sweep 2 (**Empfehlung** — EMA 100
-  braucht ≥100 Kerzen Historie, Spannung zum kleinen Fenster) vs. sofort
-  (dann: Overlay vs. numerischer Kanal + Historie-Regel klären).
-- **Fork C (Volume-Darstellung):** zusätzlicher Kanal vs. Balken-Band unten
-  (beide ändern conv_channels → Teil der Spec/Architektur-Ableitung).
-- **Architektur-Richtung:** parametrisierte, deterministische Architektur
-  **pro Bild-Spec** (z. B. `tiny_cnn_v2`, deren input_shape/channels/
-  flatten_size aus der Spec abgeleitet werden) statt frozen `tiny_cnn_v1` —
+**Entschieden (Andreas, 26.12.):**
+
+- **Fork A (Layout) — SKALIERUNG:** Breite skaliert mit N (gedeckelt), Höhe
+  fix. **Anforderung:** genug vertikaler Platz, damit Unterschiede auch bei
+  **größeren Bewegungen sichtbar bleiben** — die Price-Scale/Auflösung darf
+  kleine Differenzen nicht zerdrücken (bei der Umsetzung explizit prüfen/
+  sicherstellen, z. B. adaptive Skalierung oder Mindest-Body-Höhe).
+- **Fork B (EMA) — SOFORT, als eigener Kanal:** EMA ist **im ersten Sweep
+  dabei**, **als numerischer Kanal für den Wert** (keine Overlay-Linien). Der
+  Kanal muss entsprechend **bereitgestellt** werden (EMA-Werte je Kerze in
+  Spec/Input-Pipeline; EMA-Periode(n) Teil der Bild-Spec).
+- **Fork C (Volume) — eigener Kanal:** Volume als eigener (numerischer) Kanal.
+- **Architektur — CNN_v2:** parametrisierte, **deterministische** Architektur
+  **pro Bild-Spec** (input_shape/channels/flatten_size aus der Spec abgeleitet);
   jede Spec → frozen Architektur (Reproduzierbarkeit) + sweep-fähig.
+
+**Folgerung für Sweep 1:** N-Sweep (8…100) **+ Volume-Kanal + EMA-Kanal(e)**.
+EMA bleibt also **nicht** deferred. Bild-Spec = `{N, ema:[perioden], volume,
+normalization}`; jede Kombi = versionierte Signatur (Vergleichbarkeit).
+
+**Status:** Entscheide dokumentiert; **Implementierung noch nicht gestartet**
+(Andreas: „noch nicht loslegen aber dokumentieren"). Start erst nach explizitem
+Go. Dann: RED-Tests → designfest → delegierte Implementierung (Qwen) →
+unabhängiges Review → Suiten-Gates.
 
 ## Compute & Modell-Familie (Entscheid 26.12.)
 
