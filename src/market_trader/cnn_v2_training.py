@@ -221,6 +221,14 @@ class V2Cache:
         self._store_disk(i, value)
         return value
 
+    def train_rows(self):
+        """The ELIGIBLE train row objects (cache order: train first)."""
+        return self._rows[:self.train_count]
+
+    def validation_rows(self):
+        """The ELIGIBLE validation row objects (after the train block)."""
+        return self._rows[self.train_count:self.row_count]
+
 
 def build_v2_cache(cohort, spec: dict, *, min_history=None, cache_dir=None) -> V2Cache:
     """Build the LAZY eligible-row cache: counts WITHOUT rendering anything.
@@ -472,16 +480,27 @@ def build_v2_cnn_report(cohort, spec: dict, *, seed: int, epochs: int,
     if cache is None:
         cache = build_v2_cache(cohort, spec, min_history=min_history,
                                cache_dir=cache_dir)
-    model, info = fit_v2_model(cache, cohort.training.train,
-                               cohort.training.validation, spec,
+    # Fit/evaluate on the ELIGIBLE rows the cache actually holds. Passing the
+    # full cohort.training.train here would mismatch the cache's eligibility-
+    # filtered counts (decision A drops ineligible rows), so the cache's own
+    # eligible row lists are authoritative.
+    model, info = fit_v2_model(cache, cache.train_rows(),
+                               cache.validation_rows(), spec,
                                seed=seed, epochs=epochs, batch_size=batch_size)
-    points = v2_evaluate(model, cache, cohort.training.validation, spec,
+    points = v2_evaluate(model, cache, cache.validation_rows(), spec,
                          batch_size=batch_size)
     validation = v2_metrics(points)
     report = {
         "format": _FORMAT,
         "spec_signature": input_signature(spec),
         "spec": spec,
+        "cohort": {"train": cache.train_count,
+                   "validation": cache.row_count - cache.train_count,
+                   "excluded": cache.excluded_count,
+                   "min_history": (min_history if min_history is not None
+                                   else max((int(p) for p in
+                                             spec.get("ema_periods", ())),
+                                            default=0))},
         "model": {
             "architecture": derive_architecture(spec),
             "seed": int(seed),

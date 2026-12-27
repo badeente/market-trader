@@ -316,3 +316,23 @@ def test_build_v2_cnn_report_forwards_batch_size_and_reuses_cache():
     assert report["report_id"] != report2["report_id"]
     with pytest.raises(ValueError):
         build_v2_cnn_report(cohort, spec, seed=0, epochs=1, batch_size=0)
+
+
+@requires_torch
+def test_report_fits_on_eligible_rows_when_some_are_ineligible():
+    """Regression (real-cohort bug): build_v2_cnn_report must fit on the
+    ELIGIBLE cache rows, not the full cohort. Eligibility (decision A) drops
+    ineligible rows; passing the full cohort.training.train used to mismatch
+    the cache's eligibility-filtered counts and crash on a real cohort."""
+    from market_trader.cnn_v2_training import build_v2_cnn_report
+    candles = _candles(100)
+    train_idx = [_INELIGIBLE_IDX] + _ELIGIBLE_TRAIN   # 11 train, 1 ineligible
+    cohort = _cohort_from(candles, train_idx, _ELIGIBLE_VAL)  # 6 val eligible
+    spec = _spec(n_candles=8)
+    report = build_v2_cnn_report(cohort, spec, seed=0, epochs=2, min_history=50)
+    # the ineligible train row is excluded; the fit used the eligible cache
+    assert report["cohort"]["excluded"] == 1
+    assert report["cohort"]["train"] == 10
+    assert report["cohort"]["validation"] == 6
+    assert report["validation"]["row_count"] == 6
+    assert "validation_mse" in report["validation"]
