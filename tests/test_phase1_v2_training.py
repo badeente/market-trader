@@ -215,3 +215,104 @@ def test_v1_training_path_is_untouched():
     from market_trader.image_neural import cnn_report  # noqa: F401
     from market_trader.image_neural_seeded import seeded_cnn_report  # noqa: F401
     assert True
+# --- memory-bounded behaviour: lazy cache, mini-batch fit, batched eval ---
+
+@requires_torch
+def test_build_v2_cache_is_lazy_no_eager_rendering(monkeypatch):
+    """Counts must be known WITHOUT rendering: build_v2_cache must not
+    eagerly render/materialize the cohort."""
+    import market_trader.cnn_v2_training as mod
+    candles = _candles(100)
+    cohort = _cohort_from(candles, _ELIGIBLE_TRAIN, _ELIGIBLE_VAL)
+    renders = {"count": 0}
+    real_render = mod.render_candles
+
+    def spy(*args, **kwargs):
+        renders["count"] += 1
+        return real_render(*args, **kwargs)
+
+    monkeypatch.setattr(mod, "render_candles", spy)
+    cache = mod.build_v2_cache(cohort, _spec(n_candles=8), min_history=50)
+    # eligibility filtering + counts happen with ZERO renders
+    assert renders["count"] == 0
+    assert cache.row_count == 16
+    assert cache.train_count == 10
+    assert cache.excluded_count == 0
+    # row(i) renders exactly ONE row on demand
+    image_flat, numeric, target = cache.row(0)
+    assert renders["count"] == 1
+    assert len(image_flat) > 0 and len(numeric) == 1
+    # repeated access re-renders (no unbounded retention); still one at a time
+    cache.row(1)
+    assert renders["count"] == 2
+
+
+@requires_torch
+def test_fit_v2_model_minibatch_determinism_with_explicit_batch_size():
+    from market_trader.cnn_v2_training import build_v2_cache, fit_v2_model
+    candles = _candles(100)
+    cohort = _cohort_from(candles, _ELIGIBLE_TRAIN, _ELIGIBLE_VAL)
+    cache = build_v2_cache(cohort, _spec(n_candles=8), min_history=50)
+    spec = _spec(n_candles=8)
+    kw = dict(seed=7, epochs=3, batch_size=4)
+    m1, info1 = fit_v2_model(cache, cohort.training.train,
+                             cohort.training.validation, spec, **kw)
+    m2, info2 = fit_v2_model(cache, cohort.training.train,
+                             cohort.training.validation, spec, **kw)
+    assert {k: v.tolist() for k, v in m1.state_dict().items()} == \
+           {k: v.tolist() for k, v in m2.state_dict().items()}
+    assert info1 == info2
+    assert info1["batch_size"] == 4
+    assert info1["batches_per_epoch"] == 3  # ceil(10 / 4)
+    assert info1["epochs_run"] >= 1
+
+
+@requires_torch
+def test_fit_v2_model_accepts_batch_sizes_and_rejects_invalid():
+    from market_trader.cnn_v2_training import build_v2_cache, fit_v2_model, \
+        v2_evaluate
+    candles = _candles(100)
+    cohort = _cohort_from(candles, _ELIGIBLE_TRAIN, _ELIGIBLE_VAL)
+    cache = build_v2_cache(cohort, _spec(n_candles=8), min_history=50)
+    spec = _spec(n_candles=8)
+    for bs in (4, 16):
+        model, info = fit_v2_model(cache, cohort.training.train,
+                                   cohort.training.validation, spec,
+                                   seed=0, epochs=1, batch_size=bs)
+        assert info["batch_size"] == bs
+        points = v2_evaluate(model, cache, cohort.training.validation, spec,
+                             batch_size=bs)
+        assert len(points) == 6
+        assert [p["actual"] for p in points] == \
+            [float(r.target_return) for r in cohort.training.validation]
+    for bad in (0, -1, 2.5, "8"):
+        with pytest.raises(ValueError):
+            fit_v2_model(cache, cohort.training.train,
+                         cohort.training.validation, spec,
+                         seed=0, epochs=1, batch_size=bad)
+        with pytest.raises(ValueError):
+            model, _ = fit_v2_model(cache, cohort.training.train,
+                                    cohort.training.validation, spec,
+                                    seed=0, epochs=1)
+            v2_evaluate(model, cache, cohort.training.validation, spec,
+                        batch_size=bad)
+
+
+@requires_torch
+def test_build_v2_cnn_report_forwards_batch_size_and_reuses_cache():
+    from market_trader.cnn_v2_training import build_v2_cache, \
+        build_v2_cnn_report
+    candles = _candles(100)
+    cohort = _cohort_from(candles, _ELIGIBLE_TRAIN, _ELIGIBLE_VAL)
+    spec = _spec(n_candles=8)
+    cache = build_v2_cache(cohort, spec, min_history=50)
+    report = build_v2_cnn_report(cohort, spec, seed=0, epochs=2,
+                                 batch_size=4, cache=cache)
+    assert report["training"]["batch_size"] == 4
+    assert report["validation"]["row_count"] == 6
+    # cache reuse across seeds: same cached object, different seed -> report
+    report2 = build_v2_cnn_report(cohort, spec, seed=1, epochs=2,
+                                  batch_size=4, cache=cache)
+    assert report["report_id"] != report2["report_id"]
+    with pytest.raises(ValueError):
+        build_v2_cnn_report(cohort, spec, seed=0, epochs=1, batch_size=0)

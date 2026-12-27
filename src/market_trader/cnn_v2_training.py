@@ -1,4 +1,4 @@
-"""Phase-1 v2 training recipe (contract F2/F5/F8, B8 metric).
+"""Phase-1 v2 training recipe (contract F2/F5/F8, B8 metric) — MEMORY-BOUNDED.
 
 Composes the existing v2 building blocks into one bounded, deterministic
 training recipe so a Serie-1 ablation run can be produced:
@@ -12,11 +12,31 @@ training recipe so a Serie-1 ablation run can be produced:
 * selection   -- validation-MSE is the PRIMARY metric (B8); the zero-return
   baseline is reported as a SEPARATE diagnostic and never folded in.
 
+Memory bounding (3.8GB-laptop contract):
+
+* ``build_v2_cache`` computes ONLY the eligible-row list + counts (cheap
+  eligibility filtering on ``decision_at``); it NEVER pre-renders the cohort.
+* ``V2Cache.row(i)`` renders row i's input ON DEMAND (PNG -> pixels -> EMA ->
+  ``(image_flat, numeric, target)``) and retains nothing but that one row, so
+  the in-memory footprint is bounded by one active mini-batch — never by the
+  cohort size.
+* ``fit_v2_model`` trains in sequential (deterministic, non-shuffled)
+  mini-batches of at most ``batch_size`` rows; ``v2_evaluate`` scores
+  validation rows in mini-batches too. Peak memory is therefore a function of
+  ``batch_size``, not of the cohort.
+* An OPTIONAL on-disk render cache (``cache_dir`` on ``build_v2_cache``) keyed
+  by a stable per-row id lets repeated epochs/seeds skip re-rendering;
+  correctness NEVER depends on it (missing/corrupt entries silently fall
+  back to a fresh render).
+
 Purely additive module: the frozen v1 path (``image_neural``,
 ``image_neural_seeded``, ``image_training_data``, ``baseline``) is untouched.
 """
 import hashlib
 import json
+import math
+import os
+import pickle
 
 import torch
 
@@ -35,11 +55,22 @@ MAX_V2_ROWS = 50_000
 # Fit defaults (deterministic; recorded in the report's training info).
 _LEARNING_RATE = 1e-2
 
+# Memory-bounded default mini-batch size (peak RAM scales with this, not the
+# cohort). Must be overridden downward on small-RAM machines if needed.
+DEFAULT_BATCH_SIZE = 256
+
 
 def _require_bounded(count: int, what: str) -> int:
     if not isinstance(count, int) or count < 1 or count > MAX_V2_ROWS:
         raise ValueError(f"{what}: row count must be within 1..{MAX_V2_ROWS}")
     return count
+
+
+def _require_batch_size(batch_size) -> int:
+    if isinstance(batch_size, bool) or not isinstance(batch_size, int) \
+            or batch_size < 1:
+        raise ValueError("batch_size: expected a positive int")
+    return int(batch_size)
 
 
 def _causal_history_count(candles, decision_at) -> int:
@@ -89,23 +120,110 @@ def v2_row_input(row, candles, spec: dict):
     return image_flat, numeric, float(row.target_return)
 
 
-class V2Cache:
-    """In-memory cache of v2 row inputs, train-first then validation."""
+def _cohort_fingerprint(candles) -> str:
+    """Cheap, stable digest of the candle series used to namespace the
+    OPTIONAL on-disk render cache. Never affects correctness — only the
+    disk-cache keys."""
+    candles = list(candles)
+    head = candles[0] if candles else None
+    tail = candles[-1] if candles else None
+    parts = [str(len(candles))]
+    if head is not None:
+        parts += [head.open_time.isoformat(), head.close_time.isoformat(),
+                  str(head.close)]
+    if tail is not None:
+        parts += [tail.open_time.isoformat(), tail.close_time.isoformat(),
+                  str(tail.close)]
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()
 
-    def __init__(self, rows, train_count: int, excluded_count: int = 0):
-        self._rows = list(rows)
+
+class V2Cache:
+    """LAZY streaming view over the ELIGIBLE cohort rows (train-first, then
+    validation).
+
+    Construction stores only the row objects (references, not tensors) plus
+    the counts, so ``row_count``/``train_count``/``excluded_count`` are known
+    WITHOUT rendering anything. ``row(i)`` renders row i's input ON DEMAND and
+    keeps nothing but that one triple in memory — the in-memory footprint is
+    bounded by one active mini-batch, never by the cohort size.
+
+    ``cache_dir`` enables an OPTIONAL on-disk render cache keyed by a stable
+    per-row id (position + decision time + target + spec signature + cohort
+    fingerprint). Entries are written atomically and validated on read; any
+    miss/corruption falls back to a fresh render, so correctness never
+    depends on persistence.
+    """
+
+    def __init__(self, rows, candles, spec: dict, *, train_count: int,
+                 excluded_count: int = 0, cache_dir=None, cache_key: str = ""):
+        self._rows = list(rows)          # row OBJECTS — never materialized tensors
+        self._candles = candles
+        self._spec = validate_spec(spec)
         self.row_count = len(self._rows)
         self.train_count = train_count
         self.excluded_count = excluded_count  # rows dropped by eligibility (A)
+        self._disk_dir = str(cache_dir) if cache_dir else None
+        self._cache_key = cache_key
+
+    # -- optional on-disk render cache (correctness never depends on it) --
+
+    def _disk_path(self, i: int) -> str:
+        assert self._disk_dir is not None  # callers guard on this
+        row = self._rows[i]
+        key = f"{self._cache_key}|{i}|{row.decision_at.isoformat()}|" \
+              f"{float(row.target_return)!r}|{input_signature(self._spec)}"
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        return os.path.join(self._disk_dir, digest + ".pkl")
+
+    def _load_disk(self, i: int):
+        if self._disk_dir is None:
+            return None
+        path = self._disk_path(i)
+        try:
+            with open(path, "rb") as fh:
+                data = pickle.load(fh)
+            image_flat, numeric, target = data["input"]
+            arch = derive_architecture(self._spec)
+            channels, height, width = arch["input_shape"]
+            if len(image_flat) != channels * height * width:
+                return None
+            if len(numeric) != arch["numeric_input_dim"]:
+                return None
+            return tuple(image_flat), tuple(numeric), float(target)
+        except Exception:
+            return None  # miss/corrupt -> fresh render; never fatal
+
+    def _store_disk(self, i: int, value) -> None:
+        if self._disk_dir is None:
+            return
+        path = self._disk_path(i)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        try:
+            os.makedirs(self._disk_dir, exist_ok=True)
+            with open(tmp, "wb") as fh:
+                pickle.dump({"input": value}, fh, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(tmp, path)  # atomic: readers never see partial writes
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+    # -- public row access: render-on-demand, bounded by ONE row --
 
     def row(self, i: int):
         if not 0 <= i < self.row_count:
             raise IndexError(f"v2 cache row {i} out of range")
-        return self._rows[i]
+        cached = self._load_disk(i)
+        if cached is not None:
+            return cached
+        value = v2_row_input(self._rows[i], self._candles, self._spec)
+        self._store_disk(i, value)
+        return value
 
 
 def build_v2_cache(cohort, spec: dict, *, min_history=None, cache_dir=None) -> V2Cache:
-    """Render+tensor+EMA every ELIGIBLE cohort row once.
+    """Build the LAZY eligible-row cache: counts WITHOUT rendering anything.
 
     Eligibility (Andreas decision A): a row is usable only if it has at least
     ``min_history`` causal candles (close_time <= decision_at). For a fair
@@ -113,10 +231,14 @@ def build_v2_cache(cohort, spec: dict, *, min_history=None, cache_dir=None) -> V
     being compared — so BOTH arms consume the exact same eligible rows and no
     arm sees a degraded/warm-up EMA. When ``min_history`` is None it defaults
     to the spec's own ``max(ema_periods)`` (0 for the EMA-free arm). Ineligible
-    rows are dropped and counted in ``excluded_count``; cache_dir is accepted
-    for forward compatibility but correctness never depends on persistence.
+    rows are dropped and counted in ``excluded_count``.
+
+    No row is rendered here: the returned cache holds row REFERENCES only and
+    materializes each row's input on demand via :meth:`V2Cache.row`, keeping
+    peak memory bounded by a mini-batch rather than the cohort. ``cache_dir``
+    enables the OPTIONAL on-disk render cache described on :class:`V2Cache`;
+    correctness never depends on it.
     """
-    del cache_dir  # persistence is optional; in-memory correctness suffices
     spec = validate_spec(spec)
     if min_history is None:
         min_history = max((int(p) for p in spec.get("ema_periods", ())), default=0)
@@ -132,25 +254,41 @@ def build_v2_cache(cohort, spec: dict, *, min_history=None, cache_dir=None) -> V
     validation_ok = [r for r in validation_rows if eligible(r)]
     excluded = (len(train_rows) - len(train_ok)) + (len(validation_rows) - len(validation_ok))
     total = _require_bounded(len(train_ok) + len(validation_ok), "v2 cohort")
-    rows = []
-    for row in train_ok + validation_ok:
-        image_flat, numeric, target = v2_row_input(row, candles, spec)
-        rows.append((image_flat, numeric, target))
-    if len(rows) != total:
+    if len(train_ok) + len(validation_ok) != total:
         raise ValueError("v2 cache construction lost rows")
-    return V2Cache(rows, train_count=len(train_ok), excluded_count=excluded)
+    return V2Cache(train_ok + validation_ok, candles, spec,
+                   train_count=len(train_ok), excluded_count=excluded,
+                   cache_dir=cache_dir, cache_key=_cohort_fingerprint(candles))
 
 
-def _assemble(cache: V2Cache, indices, spec: dict):
-    """Tensors for the given cache row indices; images scaled to [0,1]."""
+def _chunk_indices(indices, size: int):
+    """Yield consecutive slices of ``indices`` of at most ``size`` (in order,
+    no shuffling — determinism requires a pure function of the arguments)."""
+    indices = list(indices)
+    for start in range(0, len(indices), size):
+        yield indices[start:start + size]
+
+
+def _batch_tensors(cache: V2Cache, indices, spec: dict, *, with_raw_targets=False):
+    """Materialize ONE mini-batch; images scaled to [0,1].
+
+    Renders only the rows of THIS batch (via the lazy cache) into a single
+    ``[B, C, H, W]`` image tensor + numeric + targets (+ optional list of the
+    rows' original Python-float labels), so peak memory scales with
+    ``len(indices)`` (<= batch_size), never with the cohort. Callers that must
+    report exact label values rather than tensor-rounded ones pass
+    ``with_raw_targets=True`` and read the 4th element.
+    """
     arch = derive_architecture(spec)
     channels, height, width = arch["input_shape"]
     numeric_dim = arch["numeric_input_dim"]
+    indices = list(indices)
     images = torch.empty((len(indices), channels, height, width),
                          dtype=torch.float32)
     numerics = (torch.empty((len(indices), numeric_dim), dtype=torch.float32)
                 if numeric_dim else None)
     targets = torch.empty(len(indices), dtype=torch.float32)
+    raw_targets = [] if with_raw_targets else None
     for k, i in enumerate(indices):
         image_flat, numeric, target = cache.row(i)
         images[k] = torch.tensor(image_flat, dtype=torch.float32).div_(255.0) \
@@ -162,26 +300,44 @@ def _assemble(cache: V2Cache, indices, spec: dict):
         elif numeric:
             raise ValueError("unexpected numeric input for an EMA-free spec")
         targets[k] = torch.tensor(target, dtype=torch.float32)
-    return images, numerics, targets
+        if with_raw_targets:
+            raw_targets.append(float(target))
+    return images, numerics, targets, raw_targets
 
 
 @torch.no_grad()
-def _mse(model, images, numerics, targets) -> float:
-    return float(torch.nn.functional.mse_loss(
-        model(images, numerics), targets).item())
+def _mse_over(model, cache: V2Cache, start: int, end: int, spec: dict,
+              batch_size: int) -> float:
+    """Mean squared error over cache rows [start, end), evaluated in
+    mini-batches (no full-cohort tensor). Sum-of-squares accumulated in a
+    FIXED batch order, so the value is deterministic."""
+    count = end - start
+    if count <= 0:
+        return 0.0
+    squared_sum = 0.0
+    for idxs in _chunk_indices(range(start, end), batch_size):
+        x, n, y, _ = _batch_tensors(cache, idxs, spec)
+        squared_sum += float(((model(x, n) - y) ** 2).sum())
+    return squared_sum / count
 
 
 def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
-                 seed: int, epochs: int, patience=None):
-    """Deterministic bounded MSE fit; returns (model, info).
+                 seed: int, epochs: int, batch_size: int = DEFAULT_BATCH_SIZE,
+                 patience=None):
+    """Deterministic memory-bounded MSE fit; returns (model, info).
 
-    Full-batch Adam with NO shuffling, so the update sequence is a pure
-    function of (cache, spec, seed, epochs). Model construction is itself
-    RNG-seeded from ``seed`` (see CnnV2Model). Early stopping tracks the
-    best validation MSE and restores the best weights; ``info`` reports the
-    actually consumed epochs (F6), never just the budget.
+    Sequential MINI-BATCH Adam: each epoch walks the train rows in fixed
+    order in consecutive chunks of at most ``batch_size`` rows, rendering only
+    that chunk via the lazy cache, so peak memory is bounded by the batch —
+    never by the cohort. There is NO shuffling, so the update sequence is a
+    pure function of (cache, spec, seed, epochs, batch_size). Model
+    construction is itself RNG-seeded from ``seed`` (see CnnV2Model). Early
+    stopping tracks the best validation MSE (evaluated in mini-batches too)
+    and restores the best weights; ``info`` reports the actually consumed
+    epochs (F6), never just the budget.
     """
     validate_spec(spec)
+    batch_size = _require_batch_size(batch_size)
     train = list(train)
     validation = list(validation)
     if not train:
@@ -199,10 +355,7 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
     if patience is not None and (not isinstance(patience, int) or patience < 1):
         raise ValueError("patience: expected a positive int or None")
 
-    x_train, n_train, y_train = _assemble(cache, range(cache.train_count), spec)
-    x_val, n_val, y_val = _assemble(
-        cache, range(cache.train_count, cache.row_count), spec)
-
+    val_start, val_end = cache.train_count, cache.row_count
     model = CnnV2Model(spec, seed=int(seed))
     optimizer = torch.optim.Adam(model.parameters(), lr=_LEARNING_RATE)
     loss_fn = torch.nn.MSELoss()
@@ -211,13 +364,16 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
     best_state = None
     stale = 0
     epochs_run = 0
+    batches_per_epoch = math.ceil(len(train) / batch_size)
     for _ in range(epochs):
-        optimizer.zero_grad(set_to_none=True)
-        loss = loss_fn(model(x_train, n_train), y_train)
-        loss.backward()
-        optimizer.step()
+        for idxs in _chunk_indices(range(cache.train_count), batch_size):
+            x, n, y, _ = _batch_tensors(cache, idxs, spec)
+            optimizer.zero_grad(set_to_none=True)
+            loss = loss_fn(model(x, n), y)
+            loss.backward()
+            optimizer.step()
         epochs_run += 1
-        val_mse = _mse(model, x_val, n_val, y_val)
+        val_mse = _mse_over(model, cache, val_start, val_end, spec, batch_size)
         if val_mse < best_mse - 1e-12:
             best_mse = val_mse
             best_state = {k: v.detach().clone() for k, v in
@@ -233,11 +389,13 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
         "epochs_run": epochs_run,
         "max_epochs": epochs,
         "best_validation_mse": float(best_mse),
-        "final_validation_mse": float(_mse(model, x_val, n_val, y_val)),
+        "final_validation_mse": float(
+            _mse_over(model, cache, val_start, val_end, spec, batch_size)),
         "learning_rate": _LEARNING_RATE,
         "optimizer": "adam",
         "loss": "mse_forward_return",
-        "batch_size": len(train),
+        "batch_size": batch_size,
+        "batches_per_epoch": batches_per_epoch,
         "shuffled": False,
         "patience": patience,
         "early_stopped": bool(stale and patience is not None
@@ -263,9 +421,15 @@ def v2_metrics(points) -> dict:
     }
 
 
-def v2_evaluate(model, cache: V2Cache, validation, spec: dict) -> list:
-    """Score each validation row (index train_count + j) with the fitted model."""
+def v2_evaluate(model, cache: V2Cache, validation, spec: dict, *,
+                batch_size: int = DEFAULT_BATCH_SIZE) -> list:
+    """Score each validation row (index train_count + j) with the fitted model,
+    in mini-batches of at most ``batch_size`` rows (no full-cohort tensor).
+
+    Returns the same per-row points list in validation order.
+    """
     validate_spec(spec)
+    batch_size = _require_batch_size(batch_size)
     validation = list(validation)
     if not validation:
         raise ValueError("validation split must not be empty")
@@ -273,30 +437,46 @@ def v2_evaluate(model, cache: V2Cache, validation, spec: dict) -> list:
     if cache.row_count - start != len(validation):
         raise ValueError("validation split disagrees with the cache split counts")
     points = []
-    for j, row in enumerate(validation):
-        image_flat, numeric, target = cache.row(start + j)
-        arch = derive_architecture(spec)
-        channels, height, width = arch["input_shape"]
-        image = torch.tensor(image_flat, dtype=torch.float32) \
-            .div_(255.0).reshape(1, channels, height, width)
-        num = None
-        if arch["numeric_input_dim"]:
-            num = torch.tensor(numeric, dtype=torch.float32).reshape(1, -1)
+    for idxs in _chunk_indices(range(start, start + len(validation)), batch_size):
+        x, n, y, raw_targets = _batch_tensors(cache, idxs, spec,
+                                              with_raw_targets=True)
         with torch.no_grad():
-            pred = float(model(image, num).item())
-        points.append({"predicted": pred, "actual": float(target)})
+            preds = model(x, n)
+        for k in range(len(idxs)):
+            # actual comes from the ROW's own label (the exact value the
+            # caller passed in), not the float32 tensor rounding
+            points.append({"predicted": float(preds[k]),
+                           "actual": raw_targets[k]})
     return points
 
 
 def build_v2_cnn_report(cohort, spec: dict, *, seed: int, epochs: int,
-                        cache_dir=None) -> dict:
-    """Full in-memory v2 flow -> sealed validation report binding the spec."""
+                        min_history=None, batch_size: int = DEFAULT_BATCH_SIZE,
+                        cache=None, cache_dir=None) -> dict:
+    """Memory-bounded v2 flow -> sealed validation report binding the spec.
+
+    ``min_history`` is forwarded to :func:`build_v2_cache` so a multi-arm
+    comparison can pin the SHARED eligibility threshold (Andreas decision A):
+    pass the same value (``max(ema_periods)`` across arms) for every arm so all
+    arms consume the identical eligible rows. ``None`` defaults to the spec's
+    own ``max(ema_periods)``.
+
+    ``cache`` lets a caller build the lazy cache ONCE per arm and reuse it
+    across seeds/reports (avoids rebuilding eligibility); ``batch_size``
+    bounds both the training mini-batches and the evaluation batches. When
+    ``cache`` is None the cache is built here (``cache_dir`` then enables the
+    optional on-disk render cache).
+    """
     spec = validate_spec(spec)
-    cache = build_v2_cache(cohort, spec, cache_dir=cache_dir)
+    batch_size = _require_batch_size(batch_size)
+    if cache is None:
+        cache = build_v2_cache(cohort, spec, min_history=min_history,
+                               cache_dir=cache_dir)
     model, info = fit_v2_model(cache, cohort.training.train,
                                cohort.training.validation, spec,
-                               seed=seed, epochs=epochs)
-    points = v2_evaluate(model, cache, cohort.training.validation, spec)
+                               seed=seed, epochs=epochs, batch_size=batch_size)
+    points = v2_evaluate(model, cache, cohort.training.validation, spec,
+                         batch_size=batch_size)
     validation = v2_metrics(points)
     report = {
         "format": _FORMAT,
