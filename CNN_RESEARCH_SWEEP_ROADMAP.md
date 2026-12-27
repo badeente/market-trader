@@ -1,12 +1,39 @@
 # CNN-Forschung & Run-Sweeps — Roadmap (Plan, kein Code)
 
-Planungsstand: 26. Dezember 2026. **Dies ist ein Plan, keine Umsetzung.**
+Planungsstand: 27. Dezember 2026. **Dies ist ein Plan, keine Umsetzung.**
 Kein Code, keine Deployments, keine Fits daraus abgeleitet. Freigaben pro
 Phase erfolgen separat (mensch-im-Loop, wie bei AP9).
 
+## Vorrangige Präzisierung — 27. Dezember 2026
+
+Andreas hat die vorgeschlagenen Verbesserungen zur Dokumentation bestätigt
+(Discord `1586713563547041934`). Maßgeblicher Planungsrahmen:
+[Phase-1-Forschungsvertrag](CNN_RESEARCH_PHASE1_CONTRACT.md).
+
+- Technische Funktionsfähigkeit, statistische Verbesserung und wirtschaftliche
+  Robustheit sind getrennte Erfolgsstufen; kein Renditeversprechen.
+- Vor Runs: Forschungsfrage, Daten-/Zeitvertrag, Auswahlkennzahl, Referenzen,
+  Vergleichskohorte, Budgets und Abbruchkriterien festhalten.
+- **2025 wurde in AP8C bereits ausgewertet.** Es ist kein unberührter
+  Final-Holdout mehr; neue Nutzung ist hier nicht freigegeben. Eine zukünftige
+  unabhängige Schlussprüfung bleibt separat zu vereinbaren.
+- Erste Untersuchung: bei festem N/Horizon **Kerzen / +EMA / +Volumen /
+  +EMA+Volumen** vergleichen; erst anschließend N und weitere Faktoren sweepen.
+- Preview, numerischen Modelleingang, Input-Signatur und zulässige
+  Vergleichsgruppe unterscheiden; v1-Artefakte unverändert erhalten.
+- Numerische Referenz, Stabilitätsprüfungen, spätere Nicht-Handeln-Studie,
+  GPU-Koordination mit Ollama und erkenntnisorientierter Digest ergänzen den Plan.
+
+Die ältere Entscheidung für einen unmittelbaren N-Sweep wird dadurch präzisiert.
+Der nächste Schritt ist die Vervollständigung des Phase-1-Vertrags, nicht der
+Start von Implementierung oder Training. Historische Abnahmen: [AP9_STATUS.md](AP9_STATUS.md).
+
 ## Ziel
 
-Einen geschlossenen Forschungskreislauf für CNN-Varianten auf Kerzenbildern:
+Reproduzierbar prüfen, ob Modelle gegenüber einfachen Referenzen zusätzliche
+Vorhersagegüte liefern und ob daraus unter realistischen Kosten ein robuster
+Handelsansatz entstehen kann. Dazu einen geschlossenen Forschungskreislauf
+für CNN-Varianten auf Kerzenbildern und numerischen Zusatzinformationen aufbauen:
 parametrisierte Bild-Generierung → definierte Sweep-Serien → nächtliche,
 budgetbegrenzte Batches auf diesem Server → lesbarer Morgendigest (Discord)
 → menschliche Freigabe für die nächste Nacht. Langfristig Migration auf
@@ -23,7 +50,7 @@ Andreas' PC/GPU; das Backtest-/Vergleichsfundament bleibt in market-trader.
   parametrisieren); **CNN ist die erste Modell-Familie.** Design-Forks A/B/C
   **entschieden** (Skalierung; EMA sofort als Kanal; Volume als Kanal) —
   siehe „Erster Sweep (CNN) — Design-Entscheide". Implementierung noch nicht
-  gestartet (wartet auf explizites Go).
+  gestartet (wartet auf explizites Go). Die Präzisierung vom 27.12. oben hat Vorrang.
 
 ## Liste der Möglichkeiten (alle Varianten — festgehalten)
 
@@ -40,8 +67,9 @@ empirisch per Sweep, nicht durch Streichen.
 
 **Input-Parameter (was das Modell sieht):**
 - Fenstergröße N (Kerzenzahl): 8…100 (sweepen)
-- EMA-Overlays: keine / 1 / mehrere (z. B. 25, 50, 100)
-- Volume pro Kerze: ja/nein (Kanal oder Overlay)
+- EMA: keine / 1 / mehrere (z. B. 25, 50, 100), zunächst numerisch;
+  Pixel-Overlays bleiben eine spätere eigenständige Variante.
+- Volume pro Kerze: ja/nein, zunächst numerisch; Bedeutung und Fehlwerte prüfen.
 - Normalisierung, Farbmapping, Bildgröße
 - Horizon (Vorwärts-Rendite-Zeitfenster)
 
@@ -51,14 +79,17 @@ empirisch per Sweep, nicht durch Streichen.
 - Modell-Größe (Hidden-Units, Schichten), Ensemble
 - Seed-Politik
 
-**Vergleichbarkeit:** jede Kombination = eigene Signatur; Runs einer Gruppe
-teilen Daten/Splits/Seed/Budget; 2025-Holdout bleibt unangetastet.
+**Vergleichbarkeit:** jede Kombination = eigene Input-Signatur. Eine separat
+versionierte Vergleichsgruppe erlaubt definierte Input-Unterschiede bei gleicher
+Kohorte, Zieldefinition, Splits, Kosten und Seed-/Budgetpolitik. 2025 bleibt
+beobachtete historische Evidenz und wird hier nicht erneut ausgewertet.
 
-## Phase 0 — Messen (kein Risk)
+## Phase 0 — Begrenzte Ressourcenmessung (nach Vertragsklärung)
 
-- Dauer + Ressourcen eines **einen** CNN-Runs auf diesem Rechner messen
-  (CPU, Speicher, Bildgrößen-Klassen). Daraus: Nacht-Budget (max. Runs/Nacht,
-  Zeitfenster, Resumier-Verhalten).
+- Zuerst synthetischer technischer Durchstich; ein echter Mess-Fit braucht ein
+  separates Go. Dauer + CPU/RAM/VRAM, Laden, Inferenz und Artefaktgrößen auf der
+  vereinbarten Zielplattform messen. Daraus Nacht-Budget, Zeitfenster und
+  Resumier-Verhalten ableiten, keine unbeschränkte Messung oder Auto-Startfreigabe.
 - Ergebnis notiert in diesem Dokument; erst danach Phasen-Größen festlegen.
 
 ## Phase 1 — Bild-Generierung parametrisieren
@@ -67,35 +98,38 @@ Die Bild-Generierung (Kerzenfenster) wird veränderlich:
 
 1. **Anzahl Kerzen (Fenstergröße N):** statt fixer weniger Kerzen wählbar
    (z. B. 8…100). Erzeugungs-Pipeline muss N als Parameter führen.
-2. **EMA-Overlays:** eine oder mehrere EMA-Linien (z. B. 25/50/100) als
-   Teil des Bildes; ebenfalls veränderlich.
-3. **Volume pro Kerze:** als Bild-Kanal (Balken/Overlay) möglich machen.
+2. **EMA:** zunächst numerische Zusatzinformationen je Kerze, mit expliziter
+   Periode, Initialisierung und kausalem historischen Vorlauf; keine Overlay-Linien.
+3. **Volume pro Kerze:** numerische Zusatzinformation nach Prüfung der
+   Anbieter-Semantik; Fehlwerte, echte Nullen und Normalisierung spezifizieren.
 
 Design-Grundsätze:
 
-- **Zwei Kanäle, getrennt versioniert:** (a) Pixel-Overlays (EMA/Volume im
-  Bild — visuell für das CNN), (b) optionale numerische Side-Channels
-  (EMA-/Volume-Werte direkt als Input). Beide kombinierbar, aber jede
-  Kombination ist eine eigene, versionierte Eingabe-Spezifikation.
+- **Auditbild und Modelleingang trennen:** Preview und tatsächlich konsumierter
+  Tensor sind kausal verbunden, aber nicht automatisch identisch. Numerische
+  Zusatzinformationen sind im ersten Versuch vorgesehen. Ausgerichtete
+  Tensor-Kanäle versus separater numerischer Eingang sowie Shapes/Skalierung
+  bleiben vor Implementierung ausdrücklich zu entscheiden.
 - **Defaults = heutiges Verhalten,** damit bestehende Runs/Signaturen
   vergleichbar bleiben (kein stiller Break).
-- **Vergleichssignatur:** jede Bild-Parameterkombination (N, EMA-Set,
-  Volume ja/nein, Normalisierung) ergibt eine Signatur. Runs sind nur
-  innerhalb derselben Signatur direkt vergleichbar — die bestehende
-  Inkompatibilitäts-Warnung wird zum Sweep-Feature (Gruppierung).
+- **Zwei Identitäten:** Input-Signatur für exakte Darstellung/Features und
+  Vergleichsgruppe für ausdrücklich erlaubte Unterschiede. Gemeinsame eligible
+  Entscheidungszeitpunkte nach allen Vorlaufregeln verwenden. Bestehende
+  Fail-Closed-Prüfungen nicht ohne neuen Vertrag lockern.
 
 ## Phase 2 — Sweep-Serien (Run-Reihen)
 
-- **Grid-Design statt Brute-Force:** 8–100 Kerzen × EMA 10–50 explodiert.
-  Vorschlag: **Ein-Faktor-bei-einem Zeit** (Window-Sweep bei fixem EMA →
-  bestes Window → EMA-Sweep) oder **stochastische Suche**
-  (Random/Latin-Hypercube) in Stufen (grob → fein). Das Grid wird als
-  Deklaration (Daten) beschrieben, nicht als Code-Schleife.
+- **Fragen statt Brute-Force:** zuerst begrenzte EMA-/Volumen-Ablation bei
+  festem Fenster und Ziel; danach N-Sweep und weitere begründete Faktoren.
+  Spätere Random-/Latin-Hypercube-Suche bleibt möglich, grob vor fein.
+  Suchraum und erlaubte Unterschiede als Daten deklarieren. Nicht gleichzeitig
+  Input, Architektur und Loss breit optimieren; gesamte Suche protokollieren.
 - **Vergleichbarkeit innerhalb eines Sweeps:** gleiche Datenfenster,
   gleicher Train/Validation-Split, gleiche Seed-Politik, gleiches Budget;
   nur die gesweepeten Parameter variieren. Gruppen pro Signaturfamilie.
-- **2025 bleibt reservierter Final-Test.** Sweeps dürfen 2025 nicht anfassen
-  (Bestandsregel aus AP8C/AP9).
+- **2025 ist bereits beobachtet (AP8C), kein frischer Final-Test.** Keine neue
+  Nutzung freigegeben; künftigen unabhängigen Prüfzeitraum separat vereinbaren.
+  Rollierende Entwicklungsbewertung ersetzt keinen unberührten Schlusstest.
 - **Nacht-Batch auf dem bestehenden Fundament:** Queue + begrenzter Worker +
   Budget-Caps + Idempotenz + keine Auto-Retries (alles bereits vorhanden und
   geprüft). Ein „Sweep" = Serie von Variante-Jobs mit Grid-Definition;
@@ -105,7 +139,9 @@ Design-Grundsätze:
 
 - Nach der Nacht ein **lesbarer Report** (Discord): Runs der Nacht,
   Parameter-Effekt-Tabellen pro Sweep-Achse, vergleichbare Gruppen,
-  Auffälligkeiten, **Vorschläge für die nächste Nacht**.
+  Auffälligkeiten, Ressourcen/Fehlläufe/Streuung und **Vorschläge für die nächste
+  Nacht**: Was gelernt, was unklar, welche nächste Frage? Zahlen stammen aus
+  verifizierten Artefakten, nicht aus einer frei erfundenen Zusammenfassung.
 - Kein Auto-Weiterlaufen über Nacht ohne Sichtbarkeit: Andreas liest und
   gibt grünes Licht (mensch-im-Loop). Digest ist Recherche-Ausgabe;
   keine „Gewinner"-Automatik in Produktionsentscheidungen (Bestandsregel).
@@ -127,13 +163,13 @@ trainiert werden kann:
    andere Werte ab** (`image_training_data.py:122-123`), plus festes
    **256×192-Pixel-Grid** (`chart_images.py:17`). Um N (Kerzenzahl) zu sweepen:
    lookback_bars/horizon_bars im Bild-Pfad entsperren **und** das Rendering an
-   variables N anpassen (skalieren / variables Grid). EMA-Overlays + Volume als
-   Kanäle/Overlays ergänzen (ebenfalls Phase 1).
+   variables N anpassen (skalieren / variables Grid). Numerische EMA-/Volumen-
+   Inputs im versionierten v2-Pfad ergänzen, nicht die frozen v1-Policy entsiegeln.
    - Hinweis: Die *nicht-Bild*-Trainingspfade parametrisieren lookback/horizon
      bereits (`experiment_config.py`) — nur der Bild/CNN-Pfad ist verriegelt.
 2. **Signatur je Input-Kombi:** `image_input_recipe`/`image_key` müssen
    N/EMA/Volume/Normalisierung abbilden → jede Kombination = versionierte
-   Signatur (Vergleichbarkeit + Gruppierung).
+   Input-Signatur; zulässige Vergleiche zusätzlich über Vergleichsgruppen binden.
 3. **Frisches CNN pro Variante:** Das AP7-CNN ist ein frozen Forschungs-Artefakt
    (auf 2021–2024 versiegelt). Für Sweeps wird pro Variante ein **frisches CNN**
    über `image_experiment_pipeline` (train + validate + backtest) trainiert —
@@ -146,24 +182,25 @@ trainiert werden kann:
    Andreas' Agent via Control-API.
 6. **Digest-Generator:** Discord-Morgendigest (Parameter-Effekt-Tabellen,
    vergleichbare Gruppen, Vorschläge für die nächste Nacht).
-7. **Baseline + Holdout-Disziplin:** Referenz-Run (aktuelles Default) als
-   Baseline; 2025 unangetastet; Vergleichbarkeits-Signaturen.
+7. **Baseline + Prüfdisziplin:** bisheriges Default als historische Referenz;
+   einfache numerische Referenz mit denselben verfügbaren Informationen ergänzen.
+   Gemeinsame Kohorte; 2025 beobachtet, künftigen Schlusstest separat festlegen.
 8. **(Später) Modell-Familie-Erweiterung:** RNN/Transformer/Hybride/Multi-Input
    als zusätzliche Varianten, sobald der CNN-Loop bewiesen ist.
 
-**Reihenfolge-Vorschlag:** (1)+(2) Bild-Pipeline parametrisieren → (4)
-Run-Dauer messen → (3)+(5) frisches-CNN-Trainpfad + Sweep-Orchestrierung →
-(6) Digest → erster kleiner CNN-Sweep (z. B. N-Sweep) als Loop-Validierung →
-dann scale auf Andreas' PC + weitere Familien.
+**Aktuelle Reihenfolge:** Phase-1-Vertrag + Abnahmetests → versionierter
+Input-v2-/CNN-v2-Durchstich → genehmigte Ressourcenmessung → begrenzte
+EMA-/Volumen-Ablation mit Referenzen → Stabilitätsprüfung → N-Sweep →
+budgetierter Nacht-Loop mit Digest → später weitere Familien/Skalierung.
 
 ### Erster Sweep (CNN) — Design-Entscheide (Andreas, 26.12.) — UMSETZUNG NOCH NICHT GESTARTET
 
 Befund aus dem Code: Die CNN-Architektur (`tiny_cnn_v1`) ist ein **frozen
 Policy** (nicht tuning-fähig, „deliberately not a tuning API"). Zwischen PNG
-und CNN liegt eine `block_sums`-Reduktion (256×192 → 3×24×32), die
-unterschiedlich große Bilder auf eine fixe CNN-Input-Shape normalisieren
-kann. `Candle` trägt bereits `volume: Decimal` (der Renderer ignoriert sie
-bewusst).
+und CNN liegt eine **fest auf 256×192 → 3×24×32 gebundene** `block_sums`-
+Reduktion; beliebige Bildgrößen sind dort heute nicht unterstützt. Variabilität
+braucht einen neuen v2-Pfad. `Candle` trägt bereits `volume: Decimal`
+(der Renderer ignoriert sie bewusst).
 
 **Entschieden (Andreas, 26.12.):**
 
@@ -181,9 +218,11 @@ bewusst).
   **pro Bild-Spec** (input_shape/channels/flatten_size aus der Spec abgeleitet);
   jede Spec → frozen Architektur (Reproduzierbarkeit) + sweep-fähig.
 
-**Folgerung für Sweep 1:** N-Sweep (8…100) **+ Volume-Kanal + EMA-Kanal(e)**.
-EMA bleibt also **nicht** deferred. Bild-Spec = `{N, ema:[perioden], volume,
-normalization}`; jede Kombi = versionierte Signatur (Vergleichbarkeit).
+**Präzisierung am 27.12. für Serie 1:** zunächst festes N/Horizon; Kerzen allein,
++EMA, +Volumen und +EMA+Volumen als begrenzte Ablationsbedingungen.
+EMA bleibt **nicht** deferred. Bild-/Input-Spec = `{N, ema:[perioden], volume,
+normalization}` plus kausale Vorlauf-/Transformations-/Shape-Regeln.
+Jede Kombi besitzt eine Input-Signatur; der N-Sweep folgt später.
 
 **Status:** Entscheide dokumentiert; **Implementierung noch nicht gestartet**
 (Andreas: „noch nicht loslegen aber dokumentieren"). Start erst nach explizitem
@@ -197,17 +236,17 @@ unabhängiges Review → Suiten-Gates.
 - **Ziel-Plattform (langfristig):** Andreas' PC — Ryzen 9 7950X3D (16 Kerne),
   64 GB RAM, AMD RX 7900 XTX (24 GB VRAM). **Training wandert dorthin;** auf
   dem i5 läuft kein ernsthaftes Training („würde kein Sinn machen").
-- **AMD-GPU-Hinweis:** PyTorch läuft auf der RX 7900 XTX via **ROCm**
-  (RDNA3/gfx1100, in aktuellen ROCm-/PyTorch-Versionen unterstützt) — **kein
-  CUDA**. Setup-Aufwand einplanen. 24 GB VRAM reichen für deutlich größere
-  Modelle/Ensembles locker (das aktuelle CNN hat ~5,4k Parameter); 16 Kerne +
-  64 GB = stark für Daten-Pipeline, parallele Runs und CPU-Fallback.
-- **Modell-Familie ist offen — Entscheidung empirisch:** Auf der Ziel-
-  Plattform ist Rechenpower **nicht** der Engpass. „CNN vs. RNN/LSTM vs.
-  Transformer vs. Hybride vs. Multi-Input" wird **nicht geraten, sondern per
-  Sweeps gemessen** (gleiche Daten/Splits, 2025-Holdout, Vergleichbarkeits-
-  Regeln). Der Engpass wird Forschungs-Design (Datenqualität, Labels,
-  Validierungs-Disziplin, kein Lookahead/Overfitting), nicht Hardware.
+- **AMD-GPU-Plan:** ROCm-/PyTorch-Stack auf der tatsächlichen Nobara-/GPU-
+  Kombination vorab isoliert prüfen. Hardwareangaben, RAM und freie Ressourcen
+  vor Ausführung verifizieren; Planungsdaten sind keine Hardwareabnahme.
+  Modellparameterzahl allein belegt weder VRAM-Bedarf noch Durchsatz.
+- **Modell-Familie bleibt empirisch offen:** CNN/RNN/Transformer/Hybride/
+  Multi-Input unter vereinbarten Daten-, Zeit- und Vergleichsbedingungen
+  untersuchen. Forschungsdesign und Hardware können beide begrenzen;
+  Engpässe messen, nicht ausschließen. Kein neuer 2025-Finaltest abgeleitet.
+- **Ollama-Koordination:** lokale Qwen-Nutzung und Training teilen RAM/VRAM.
+  Belegungs-/Freigaberegel und Caps vor Nachtläufen klären; laufende Qwen-
+  Sitzungen nicht automatisch beenden, Parallelbetrieb nicht voraussetzen.
 - **Konsequenz:** Das Sweep-/Vergleichs-Fundament (market-trader) bleibt
   plattform-unabhängig; nur der Worker/Trainings-Ort wandert auf Andreas' PC.
 
@@ -224,7 +263,8 @@ unabhängiges Review → Suiten-Gates.
   Forschungs-Artefakt, kein Live-Modell.
 - **Für Live-Betrieb fehlt:** (1) entsiegeltes/rollierendes Modell (neu
   trainiert/gefroren), (2) Live-Candle-Datenfeed, (3) Verdrahtung von
-  `predict_window` in einen Live-Loop, (4) 2025 bleibt Holdout.
+  `predict_window` in einen Live-Loop, (4) eigenständig vereinbarte unabhängige
+  Prüfung; 2025 wird dadurch nicht wieder zum unberührten Holdout.
 - Training vs. Inferenz: Training = Batch, vorgegerendert/gecacht, **mit
   Labels** (Vorwärts-Rendite über den Horizon bekannt); Inferenz = pro
   fertiger Candle, frisches Fenster → frisches Bild → Predict, **kein Label**
@@ -238,7 +278,8 @@ unabhängiges Review → Suiten-Gates.
   aktuelle Ein-Snapshot-CNN. Kosten: mehr Parameter/Rechenlast, Overfitting-
   Risiko bei wenig Daten, Begrenzung auf schwachem PC. Würde von derselben
   Sweep-/Signatur-Infrastruktur umfasst („Bild" → „Bild-Folge").
-- **Multi-Input:** (a) mehr Kanäle in einem Bild (aktuell 4; Volume/EMA =
+- **Multi-Input:** (a) mehr Kanäle im Modelleingang (aktuell RGB, also 3;
+  Volume/EMA =
   Phase 1); (b) mehrere Bilder (Multi-Scale: letzte 8 + letzte 50 + Volume;
   Early-/Late-Fusion); (c) Bild + Tabelle/numerisch (CNN-Chart-Encoder +
   dichter numerischer Head, Embedding-Fusion). Jede Input-Kombination =
@@ -273,12 +314,16 @@ richtig — aber **nicht jetzt**:
 
 - Budget-Caps + Approvals menschlich; keine Auto-Retries; Fail-Closed.
 - Private Nachweise/Modelle/Rohdaten außerhalb Git/öffentlicher Verzeichnisse.
-- 2025 = Final-Holdout, nicht in Sweeps.
+- 2025 ist bereits ausgewertet; keine neue Nutzung in diesem Umfang und keine
+  Umdeklaration zum unberührten Final-Holdout. Neue Schlussprüfung separat.
 - Kein öffentliches Internet/andere Netze; bestehende LAN+VPN-Grenze.
 
 ## Offene Punkte
 
-- Konkrete N/EMA/Volume-Sets für den ersten Sweep (nach Phase-0-Messung).
+- Festes N/Horizon, EMA-Set, Volumenbefund und Run-/Seedbudget der ersten Ablation.
+- Entwicklungs-/Auswahlfenster, künftiger unabhängiger Prüfzeitraum,
+  Auswahlkennzahl und Abbruch-/Weiterverfolgungskriterien.
 - Digest-Format (Tabellen vs. Freitext) — mit Andreas abstimmen.
-- Ob Side-Channels (numerisch) schon im ersten Sweep oder später.
+- Numerische Zusätze sind in Serie 1 vorgesehen; genaue Form (Tensor-Kanäle
+  oder separater Eingang), Shapes, Skalen und Kapazitätskontrolle bleiben offen.
 - Zeitplan der Phasen (nach Phase 0 realistisch beziffern).

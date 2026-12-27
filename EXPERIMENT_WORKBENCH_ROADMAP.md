@@ -1,5 +1,21 @@
 # Roadmap-Entwurf: ML-Experimentierumgebung für market-trader
 
+## Planungsnachtrag — 27. Dezember 2026: CNN-Forschung
+
+Andreas hat die Ergänzungen zur nächsten Forschungsphase zur Dokumentation
+bestätigt. Richtung und Reihenfolge stehen in
+[CNN_RESEARCH_SWEEP_ROADMAP.md](CNN_RESEARCH_SWEEP_ROADMAP.md), der noch zu
+vervollständigende Planungsrahmen in
+[CNN_RESEARCH_PHASE1_CONTRACT.md](CNN_RESEARCH_PHASE1_CONTRACT.md).
+Kernpunkte: getrennte technische/statistische/wirtschaftliche Erfolgsstufen,
+Forschungsvertrag vor Fits, EMA-/Volumen-Ablation vor N-Sweep, Input-v2 plus
+explizite Vergleichsgruppen, zusätzliche Referenzen/Stabilitätsprüfung und
+budgetierter Betrieb. 2025 ist seit AP8C beobachtet, kein neuer unberührter
+Finaltest. Keine Implementierung, neuen Fits oder Deployments freigegeben.
+
+Für den tatsächlichen AP9-Lieferstand hat [AP9_STATUS.md](AP9_STATUS.md) Vorrang;
+die folgenden datierten Abschnitte bleiben historische Nachweise.
+
 ## Vorrangiger Liefernachtrag — 22. Dezember 2026
 
 Die ausdrücklich beauftragten lokalen AP9.4-Gesamtgates sind frisch ausgeführt:
