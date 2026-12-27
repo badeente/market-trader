@@ -196,3 +196,126 @@ Review → synthetischer Durchstich → genehmigte Ressourcenmessung → genehmi
 kleine Ablationsserie → Stabilitätsprüfung → Fenster-Sweep → Nacht-Digest.
 Planungsgenehmigung ist keine Freigabe für diese Ausführungen, Downloads,
 Installationen, neue Dauerjobs, Git-Push, Deployment oder Live-Handel.
+
+---
+
+## GEFROREN — Phase-1-Vertrag (Andreas-bestsätigt, 27. Dezember 2026)
+
+Mit diesem Abschnitt ist der Phase-1-Vertrag **eingefroren** (versioniert).
+Alle Entscheidungen sind von Andreas bestätigt (Discord, 27.12.). Änderungen
+erfordern eine neue Version + explizite Freigabe. Die Arbeits-Notizen liegen
+in [CNN_RESEARCH_PHASE1_CONTRACT_DRAFT.md](CNN_RESEARCH_PHASE1_CONTRACT_DRAFT.md)
+(dort bleibt der Verlauf; dieser Abschnitt ist maßgeblich).
+
+### F1. Bestätigte Entscheide
+
+- **B2 Schlussprüfung:** defer — jetzt kein neuer unabhängiger Final-Test;
+  Validation-2024 + Multi-Seed-Stabilität als Entwicklungs-Evidenz;
+  Final-Test-Protokoll bei echten neuen Daten.
+- **B3 Erste Ablation:** festes **N=8**, **Horizon=2 (30 min)**,
+  **EMA-Periode 50**.
+- **B4 Volumen:** **weggelassen** in Serie 1 — die vorhandene Dukascopy-
+  `deuidxeur`-Volume ist keine „Menge gehandelter Einheiten" (uncertified
+  tick-/aggregationsartige Measure; belegt via `DATASET.md` + reale Werte).
+  Volumen kommt später, wenn Andreas Daten mit echter Handelsmengen-Semantik
+  organisiert.
+- **B5 Input-Form:** **separater numerischer Eingang** für EMA; Bild bleibt
+  **candle-only (RGB 3)**. Keine Pixel-Overlays, keine EMA in Bild-Kanälen.
+- **B8 Auswahlkennzahl:** primär **Validation-MSE** der Vorwärts-Rendite;
+  Handels-/Ledger- + Multi-Seed-Diagnose **getrennt** berichtet. Kein Wechsel
+  der Hauptkennzahl nach Ergebnissichtung.
+- **B10 Budget:** **2 Bedingungen × 3 Seeds = 6 Runs** nach Phase-0-Messung
+  (erst i5/Server, dann Andreas' PC).
+- **Layout (Fork A):** Breite skaliert mit N (gedeckelt), Höhe fix; genug
+  vertikale Auflösung, damit Unterschiede bei größeren Bewegungen sichtbar
+  bleiben (keine zerdrückten kleinen Differenzen).
+- **Architektur:** **CNN_v2** — parametrisierte, **deterministische**
+  Architektur **pro Bild-Spec**; jede Spec → frozen Architektur.
+
+### F2. Serie 1 — die begrenzte Ablation
+
+Bedingungen (je 3 Seeds = 6 Runs): **Kerzen allein** vs. **Kerzen + EMA(50)**.
+Fix über alle Arme: N=8, Horizon=2, Ziel
+`forward_return_next_open_to_horizon_close`, Datenfenster/Splits, Seed-Politik,
+budget, Vergleichskohorte. **Nur** die EMA-Zuschaltung variiert. Zusatz-
+referenz: numerische Referenz (Ridge) mit denselben verfügbaren Infos —
+isoliert, ob das Bild echten Zusatznutzen bringt. Frage: „Bringt EMA
+Zusatznutzen jenseits der Kerzen?"
+
+### F3. Input-Spec v2 (versioniert → Input-Signatur)
+
+Neuer, versionierter Spec-Typ (proposed API `market_trader.image_spec`):
+
+- Felder: `n_candles` (8…100), `horizon_bars` (2), `ema_periods` (Tuple, z. B.
+  `(50,)` oder leer), `volume` (bool; **false** in Serie 1), `ema_init`
+  (z. B. SMA-Seed), `normalization`, `price_scale`
+  (`window-low-high-exact-rational`, kein Lookahead), `numeric_scale`
+  (train-only-z-score), `renderer_version`, `reduction_version`.
+- Kanonische Bytes (sort keys, compact, `allow_nan=False`) → `input_signature`
+  = `sha256:` der kanonischen Spec-Bytes. Jede Kombination → eigene Signatur.
+- Modellarchitektur + Trainingsrezept werden zusätzlich eindeutig gespeichert.
+
+### F4. Architektur-Ableitung (CNN_v2)
+
+Proposed API `market_trader.cnn_v2.derive_architecture(spec)`: leitet
+`input_shape`/`channels`/`flatten_size`/Parameterzahl **deterministisch aus der
+Spec** ab (N, Kanäle, Reduktion). Das Ergebnis ist **pro Spec frozen** und wird
+beim Fit **nicht** heimlich verändert. `tiny_cnn_v1` bleibt unverändert.
+
+### F5. Numerischer EMA-Eingang
+
+Proposed API `market_trader.numeric_input.ema_features(candles, periods,
+decision_at)`: gibt per Kerze die EMA-Werte (je Periode) als numerischen Vektor.
+- **Kausal:** verwendet nur Historie, die zum `decision_at` verfügbar ist.
+- **EMA-Vorlauf darf länger als das sichtbare Kerzenfenster sein** (EMA 50 aus
+  ≥50 Kerzen Historie berechnet, auch wenn das Fenster N=8 zeigt).
+- **Initialisierung** (SMA-Seed) + notwendiger Vorlauf gehören zur Spec.
+- Der Vektor ist ein **separater numerischer Eingang** (dichter Head, Fusion mit
+  dem CNN-Embedding) — kein Bild-Kanal.
+
+### F6. Vergleichskohorte (versionierter Vertrag)
+
+Proposed API `market_trader.comparison_cohort`: deklariert, welche
+Input-Signaturen für eine vorab definierte Frage unter **gemeinsamen
+Bedingungen** verglichen werden dürfen (gleiche Datenbasis, Ziel-/Horizon-/
+Zeitverträge, eligible Entscheidungszeitpunkte nach allen Vorlauf-/
+Verfügbarkeitsregeln, Kosten-/Ausführungsregeln, Seed-Politik, Budgetregeln).
+**Nur** ausdrücklich zugelassene Versuchsachsen dürfen abweichen.
+Bestehende Fail-Closed-Prüfungen werden **nicht** pauschal gelockert; neue
+Vergleichsgruppen sind ein versionierter Vertrag. Tatsächliche verbrauchte
+Epoche/Laufzeit (bei Early Stopping) wird ausgewiesen, nicht nur Maximalbudget.
+
+### F7. Unverändert (v1 — darf nicht brechen)
+
+`tiny_cnn_v1`, `chart_images` (v1-Renderer), `image_pixels_v1` (3×24×32-
+Reduktion) und alle alten Modell-/Run-Artefakte bleiben **byte-identisch**.
+Gespeicherte v1-Replays müssen unverändert reproduzierbar sein. Der v2-Pfad
+(neue Module) ergänzt, ersetzt aber nicht v1.
+
+### F8. Acceptance-Tests (vor Implementierung; RED → GREEN)
+
+Umsetzung als testbares Modul (proposed), je §8-Fläche:
+
+1. `tests/test_phase1_causality.py` — kausaler Vorlauf, EMA-Initialisierung +
+   Vorlauf ≥ Periode, Daten-/Zielgrenzen, train-only Skalen (kein Lookahead).
+2. `tests/test_phase1_volume.py` — Volumen-Semantik-Gate: in Serie 1 **aus**;
+   falls aktiviert, fehlende/Null-/ungültige Werte + Normalisierung (zurzeit
+   inert, da `volume=false`).
+3. `tests/test_phase1_identity.py` — kanonische Input-/Architekturkennung,
+   Shapes aus Spec, **unveränderte v1-Replays** (v1 byte-identisch).
+4. `tests/test_phase1_cohort.py` — gemeinsame Vergleichskohorte + Ablehnung
+   unzulässiger Abweichungen (fail-closed).
+5. `tests/test_phase1_preview_tensor.py` — Preview-/Tensor-Abgleich bei
+   Extremwerten (Dojis, kleine Bodies, extreme Bewegungen) + variablem N.
+6. `tests/test_phase1_resources.py` — begrenzte Cache-/Batch-/Ressourcen-
+   nutzung + vollständige Run-Nachweise.
+7. `tests/test_phase1_reload.py` — unabhängig geprüfter Reload, Prognosen +
+   vorhandener Backtest/Ledger.
+
+### F9. Reihenfolge (nach Einfrieren)
+
+RED-Tests (F8) → **delegierte** begrenzte Implementierung (Qwen) →
+unabhängige Tests/Review → synthetischer technischer Durchstich → genehmigte
+Ressourcenmessung auf Zielplattform → genehmigte kleine Ablationsserie (F2) →
+Stabilitätsprüfung → Fenster-Sweep → budgetierter Nacht-Loop mit Digest.
+**Planungsgenehmigung ist keine Freigabe für Implementation/Fits/Deploy.**
