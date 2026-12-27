@@ -19,6 +19,9 @@ Andreas' PC/GPU; das Backtest-/Vergleichsfundament bleibt in market-trader.
   (Phase 0).
 - **Digest-Ziel:** Discord (Start); später optional report-Seite.
 - **Repo-Frage:** offen. Empfehlung siehe „Repo-Grenze" unten.
+- **Erster Arbeitsschritt (26.12.):** **Phase 1 zuerst** (Bild-Pipeline
+  parametrisieren); **CNN ist die erste Modell-Familie.** Design-Forks A/B/C
+  offen — siehe „Erster Sweep (CNN) — Design-Forks".
 
 ## Liste der Möglichkeiten (alle Varianten — festgehalten)
 
@@ -150,6 +153,28 @@ trainiert werden kann:
 Run-Dauer messen → (3)+(5) frisches-CNN-Trainpfad + Sweep-Orchestrierung →
 (6) Digest → erster kleiner CNN-Sweep (z. B. N-Sweep) als Loop-Validierung →
 dann scale auf Andreas' PC + weitere Familien.
+
+### Erster Sweep (CNN) — Design-Forks (offen — Andreas-Entscheid, 26.12.)
+
+Befund aus dem Code: Die CNN-Architektur (`tiny_cnn_v1`) ist ein **frozen
+Policy** (nicht tuning-fähig, „deliberately not a tuning API"). Zwischen PNG
+und CNN liegt eine `block_sums`-Reduktion (256×192 → 3×24×32), die
+unterschiedlich große Bilder auf eine fixe CNN-Input-Shape normalisieren
+kann. `Candle` trägt bereits `volume: Decimal` (der Renderer ignoriert sie
+bewusst).
+
+- **Fork A (Layout):** gedeckelt-breite-skaliert + fixe Reduktion
+  (**Empfehlung**) vs. fixe Größe mit Dichte-Skalierung (bei N=100 sehr
+  dünne Kerzen).
+- **Fork B (EMA-Timing):** EMA erst in Sweep 2 (**Empfehlung** — EMA 100
+  braucht ≥100 Kerzen Historie, Spannung zum kleinen Fenster) vs. sofort
+  (dann: Overlay vs. numerischer Kanal + Historie-Regel klären).
+- **Fork C (Volume-Darstellung):** zusätzlicher Kanal vs. Balken-Band unten
+  (beide ändern conv_channels → Teil der Spec/Architektur-Ableitung).
+- **Architektur-Richtung:** parametrisierte, deterministische Architektur
+  **pro Bild-Spec** (z. B. `tiny_cnn_v2`, deren input_shape/channels/
+  flatten_size aus der Spec abgeleitet werden) statt frozen `tiny_cnn_v1` —
+  jede Spec → frozen Architektur (Reproduzierbarkeit) + sweep-fähig.
 
 ## Compute & Modell-Familie (Entscheid 26.12.)
 
