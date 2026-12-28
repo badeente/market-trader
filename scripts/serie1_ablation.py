@@ -52,6 +52,9 @@ MIN_HISTORY = 50     # shared eligibility threshold = max(ema_periods) across ar
 # batch bounds peak RAM on a 3.8GB laptop. Gauge with GAUGE_EPOCHS first.
 BATCH_SIZE = 32
 GAUGE_EPOCHS = 1
+# Training device: 'cpu' (default) or 'cuda' (the PC's ROCm GPU, RX 7900 XTX
+# is cuda:0). Set SERIE1_DEVICE=cuda on the PC to train on the GPU.
+DEVICE = os.environ.get("SERIE1_DEVICE", "cpu")
 
 
 def _spec(**over):
@@ -121,7 +124,8 @@ def main() -> int:
     if args.gauge:
         t = time.time()
         rep = build_v2_cnn_report(cohort, ARM_B, seed=0, epochs=GAUGE_EPOCHS,
-                                  min_history=MIN_HISTORY, batch_size=BATCH_SIZE)
+                                  min_history=MIN_HISTORY, batch_size=BATCH_SIZE,
+                                  device=DEVICE)
         print(f"[gauge] one EMA fit ({GAUGE_EPOCHS} epoch, batch={BATCH_SIZE}) "
               f"in {time.time()-t:.1f}s; "
               f"validation_mse={rep['validation']['validation_mse']:.6f}")
@@ -142,7 +146,8 @@ def main() -> int:
             t = time.time()
             rep = build_v2_cnn_report(cohort, spec, seed=seed, epochs=EPOCHS,
                                       min_history=MIN_HISTORY,
-                                      batch_size=BATCH_SIZE, cache=arm_cache)
+                                      batch_size=BATCH_SIZE, cache=arm_cache,
+                                      device=DEVICE)
             dt = time.time() - t
             row = {"arm": arm_name, "seed": seed, "epochs": EPOCHS,
                    "validation_mse": rep["validation"]["validation_mse"],
