@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from dataclasses import asdict
@@ -34,10 +35,15 @@ from market_trader.storage import save_dataset
 from market_trader.training_data import (OPEN_TARGET_NAME, OPEN_TRAINING_DATA_FORMAT,
                                          TrainingConfig, build_open_training_data)
 
-SOURCE_CSV = Path("/home/hermes/workspace/var/market-trader/raw/"
-                  "dukascopy-deuidxeur-2021-2025-v1/"
-                  "deuidxeur-2021-01-01-2026-01-01-m15-bid-utc.csv")
-OUT_ROOT = Path("/home/hermes/workspace/var/market-trader/experiments")
+# Paths are env-configurable so the same runner works on the Hermes server and
+# on the Nobara PC (different home/users). Defaults are the server locations.
+SOURCE_CSV = Path(os.environ.get(
+    "SERIE1_SOURCE_CSV",
+    "/home/hermes/workspace/var/market-trader/raw/"
+    "dukascopy-deuidxeur-2021-2025-v1/"
+    "deuidxeur-2021-01-01-2026-01-01-m15-bid-utc.csv"))
+OUT_ROOT = Path(os.environ.get(
+    "SERIE1_OUT_ROOT", "/home/hermes/workspace/var/market-trader/experiments"))
 EPOCHS = 30          # modest first-pass budget (full-batch Adam, lr=1e-2)
 SEEDS = (0, 1, 2)
 MIN_HISTORY = 50     # shared eligibility threshold = max(ema_periods) across arms
