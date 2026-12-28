@@ -73,3 +73,66 @@ counts. Regression test added. (Commit `a3b4ba5`.)
   render cache (~3–7 GB pickle) must fit; monitor disk during the first run.
 - 2025 stays reserved; the shared `min_history=50` eligibility keeps both arms
   comparable.
+
+## Update — GPU run (28. Dezember): the bottleneck moved to the data pipeline
+
+The GPU path (Option C) was actually run on the Nobara PC. Two corrections to
+the estimates above fall out of it.
+
+### Setup facts (for the record)
+
+- ROCm via the **pip `torch` wheel** (`torch 2.9.1+rocm6.3`, bundles the ROCm
+  libs) — no full system ROCm install. The **RX 7900 XTX (gfx1100, 25.8 GB) is
+  `cuda:0`**; the integrated Radeon 610M (gfx1036) is `cuda:1` and stays idle.
+  gfx1100 works natively on ROCm 6.3 (no `HSA_OVERRIDE_GFX_VERSION` needed);
+  the recipe's cuda-gated test passes on the PC.
+- **Disk trap hit and fixed:** the first install filled `/` to **100 %** — the
+  torch-ROCm wheel + `pytorch-triton-rocm` + the pip cache together are
+  ~12–15 GB against only ~18 GB free on `/`. Fix: put the **venv, `PIP_CACHE_DIR`
+  and `TMPDIR` on `/data`** (480 GB, ~421 GB free) and keep only the small repo
+  on `/`. `/` never fills again. The per-arm render cache (~5.4 GB pickle/arm,
+  ~220 KB/row) also lives on `/data` via `SERIE1_OUT_ROOT`.
+
+### The run is data-pipeline bound, not GPU- or render-bound
+
+Observed mid-run (arm A "candles", seeds 0+1 done):
+
+- `SERIE1_DEVICE=cuda` **is** set and the GPU **is** engaged (card1 holds
+  ~1.4 GB VRAM) — but `gpu_busy_percent` is only **~16 %** while the main thread
+  sits at **~99.5 % CPU**.
+- Root cause: the lazy `V2Cache.row(i)` re-reads its per-row `.pkl` from disk on
+  **every** access, and `fit_v2_model` walks all ~24 720 rows **every epoch**
+  (30 epochs × 3 seeds ≈ 740 k disk reads per arm-seed). CPU-bound pickle
+  deserialization + tensor building starve the GPU, which idles ~84 % of the
+  time. Measured pace: **~150 s/epoch**, i.e. ~1.25 h per seed of pure
+  train+eval once the render cache is warm.
+- **Consequence:** the full Serie-1 at this pace is **~9 h total** (≈ 5.8 h
+  remaining after seeds 0–1), *not* the "~2–3 h" in the table above — that row
+  assumed GPU-bound training. In reality the **data pipeline dominates**, with
+  the 7900 XTX mostly idle.
+
+This refines the earlier finding: rendering was *the* bottleneck on the i5 /
+CPU-only path. Once a GPU removes the training-compute cost, the next bottleneck
+is the **per-epoch disk-cache re-reads**, not the renderer and not the GPU.
+
+### Optimization identified (pending decision)
+
+Retain the rendered rows **in RAM** (the arm-A render cache — 5.2 GB — is already
+on disk and reusable, so **no re-render is needed**) and slice mini-batches from
+memory instead of re-reading ~24 720 pkls per epoch. Expected: GPU utilization up,
+full run **~2 h instead of ~9 h**, with **identical deterministic results**
+(same cache, same seeds — only the loading path changes). Pending Andreas's call:
+let the current run finish (~5.8 h more) vs optimize + restart reusing the cached
+renders (~2 h).
+
+### Early partial results (arm A "candles", pre-optimization)
+
+| seed | validation_mse | wall | note |
+|---|---|---|---|
+| 0 | 0.000002 | 7204 s | includes the arm-A render |
+| 1 | 0.000002 | 4496 s | render cache hit (no re-render) |
+
+Both candles seeds land at val_mse ≈ 2e-6 (RMS error ~0.14 %, the scale of the
+30-min forward-return targets) — a stable near-mean predictor so far. Whether EMA
+adds signal needs the `+EMA` arm plus the `zero_return_mse` baseline (reported
+separately per B8); neither is available until the run completes.
