@@ -73,6 +73,21 @@ def _require_batch_size(batch_size) -> int:
     return int(batch_size)
 
 
+def _resolve_device(device) -> torch.device:
+    """Resolve an OPTIONAL training device: 'cpu' (default) or a CUDA/ROCm
+    device. Anything else, and any cuda request while torch.cuda is
+    unavailable, raises ValueError."""
+    try:
+        dev = torch.device(device)
+    except (TypeError, RuntimeError) as exc:
+        raise ValueError(f"device: unsupported value {device!r}") from exc
+    if dev.type not in ("cpu", "cuda"):
+        raise ValueError(f"device: expected 'cpu' or a cuda device, got {device!r}")
+    if dev.type == "cuda" and not torch.cuda.is_available():
+        raise ValueError("device: cuda requested but torch.cuda.is_available() is False")
+    return dev
+
+
 def _causal_history_count(candles, decision_at) -> int:
     """Number of candles completed (close_time <= decision_at) — the causal
     history available at the decision moment."""
@@ -277,7 +292,8 @@ def _chunk_indices(indices, size: int):
         yield indices[start:start + size]
 
 
-def _batch_tensors(cache: V2Cache, indices, spec: dict, *, with_raw_targets=False):
+def _batch_tensors(cache: V2Cache, indices, spec: dict, *, with_raw_targets=False,
+                   device="cpu"):
     """Materialize ONE mini-batch; images scaled to [0,1].
 
     Renders only the rows of THIS batch (via the lazy cache) into a single
@@ -285,29 +301,34 @@ def _batch_tensors(cache: V2Cache, indices, spec: dict, *, with_raw_targets=Fals
     rows' original Python-float labels), so peak memory scales with
     ``len(indices)`` (<= batch_size), never with the cohort. Callers that must
     report exact label values rather than tensor-rounded ones pass
-    ``with_raw_targets=True`` and read the 4th element.
+    ``with_raw_targets=True`` and read the 4th element. Rendering stays CPU
+    work (the lazy cache is CPU); only the batch tensors live on ``device``.
     """
+    device = _resolve_device(device)
     arch = derive_architecture(spec)
     channels, height, width = arch["input_shape"]
     numeric_dim = arch["numeric_input_dim"]
     indices = list(indices)
     images = torch.empty((len(indices), channels, height, width),
-                         dtype=torch.float32)
-    numerics = (torch.empty((len(indices), numeric_dim), dtype=torch.float32)
+                         dtype=torch.float32, device=device)
+    numerics = (torch.empty((len(indices), numeric_dim), dtype=torch.float32,
+                            device=device)
                 if numeric_dim else None)
-    targets = torch.empty(len(indices), dtype=torch.float32)
+    targets = torch.empty(len(indices), dtype=torch.float32, device=device)
     raw_targets = [] if with_raw_targets else None
     for k, i in enumerate(indices):
         image_flat, numeric, target = cache.row(i)
-        images[k] = torch.tensor(image_flat, dtype=torch.float32).div_(255.0) \
+        images[k] = torch.tensor(image_flat, dtype=torch.float32,
+                                 device=device).div_(255.0) \
             .reshape(channels, height, width)
         if numeric_dim and numerics is not None:
             if len(numeric) != numeric_dim:
                 raise ValueError("numeric EMA dimension disagrees with spec")
-            numerics[k] = torch.tensor(numeric, dtype=torch.float32)
+            numerics[k] = torch.tensor(numeric, dtype=torch.float32,
+                                       device=device)
         elif numeric:
             raise ValueError("unexpected numeric input for an EMA-free spec")
-        targets[k] = torch.tensor(target, dtype=torch.float32)
+        targets[k] = torch.tensor(target, dtype=torch.float32, device=device)
         if with_raw_targets:
             raw_targets.append(float(target))
     return images, numerics, targets, raw_targets
@@ -315,7 +336,7 @@ def _batch_tensors(cache: V2Cache, indices, spec: dict, *, with_raw_targets=Fals
 
 @torch.no_grad()
 def _mse_over(model, cache: V2Cache, start: int, end: int, spec: dict,
-              batch_size: int) -> float:
+              batch_size: int, device="cpu") -> float:
     """Mean squared error over cache rows [start, end), evaluated in
     mini-batches (no full-cohort tensor). Sum-of-squares accumulated in a
     FIXED batch order, so the value is deterministic."""
@@ -324,14 +345,14 @@ def _mse_over(model, cache: V2Cache, start: int, end: int, spec: dict,
         return 0.0
     squared_sum = 0.0
     for idxs in _chunk_indices(range(start, end), batch_size):
-        x, n, y, _ = _batch_tensors(cache, idxs, spec)
+        x, n, y, _ = _batch_tensors(cache, idxs, spec, device=device)
         squared_sum += float(((model(x, n) - y) ** 2).sum())
     return squared_sum / count
 
 
 def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
                  seed: int, epochs: int, batch_size: int = DEFAULT_BATCH_SIZE,
-                 patience=None):
+                 patience=None, device="cpu"):
     """Deterministic memory-bounded MSE fit; returns (model, info).
 
     Sequential MINI-BATCH Adam: each epoch walks the train rows in fixed
@@ -362,9 +383,10 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
         raise ValueError("epochs: expected a positive int")
     if patience is not None and (not isinstance(patience, int) or patience < 1):
         raise ValueError("patience: expected a positive int or None")
+    device = _resolve_device(device)
 
     val_start, val_end = cache.train_count, cache.row_count
-    model = CnnV2Model(spec, seed=int(seed))
+    model = CnnV2Model(spec, seed=int(seed)).to(device)
     optimizer = torch.optim.Adam(model.parameters(), lr=_LEARNING_RATE)
     loss_fn = torch.nn.MSELoss()
 
@@ -375,13 +397,14 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
     batches_per_epoch = math.ceil(len(train) / batch_size)
     for _ in range(epochs):
         for idxs in _chunk_indices(range(cache.train_count), batch_size):
-            x, n, y, _ = _batch_tensors(cache, idxs, spec)
+            x, n, y, _ = _batch_tensors(cache, idxs, spec, device=device)
             optimizer.zero_grad(set_to_none=True)
             loss = loss_fn(model(x, n), y)
             loss.backward()
             optimizer.step()
         epochs_run += 1
-        val_mse = _mse_over(model, cache, val_start, val_end, spec, batch_size)
+        val_mse = _mse_over(model, cache, val_start, val_end, spec, batch_size,
+                            device=device)
         if val_mse < best_mse - 1e-12:
             best_mse = val_mse
             best_state = {k: v.detach().clone() for k, v in
@@ -398,7 +421,8 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
         "max_epochs": epochs,
         "best_validation_mse": float(best_mse),
         "final_validation_mse": float(
-            _mse_over(model, cache, val_start, val_end, spec, batch_size)),
+            _mse_over(model, cache, val_start, val_end, spec, batch_size,
+                      device=device)),
         "learning_rate": _LEARNING_RATE,
         "optimizer": "adam",
         "loss": "mse_forward_return",
@@ -430,14 +454,17 @@ def v2_metrics(points) -> dict:
 
 
 def v2_evaluate(model, cache: V2Cache, validation, spec: dict, *,
-                batch_size: int = DEFAULT_BATCH_SIZE) -> list:
+                batch_size: int = DEFAULT_BATCH_SIZE, device="cpu") -> list:
     """Score each validation row (index train_count + j) with the fitted model,
     in mini-batches of at most ``batch_size`` rows (no full-cohort tensor).
 
-    Returns the same per-row points list in validation order.
+    Returns the same per-row points list in validation order. Per-row values
+    are moved back to Python floats; the lazy cache renders on CPU while the
+    batch tensors live on ``device``.
     """
     validate_spec(spec)
     batch_size = _require_batch_size(batch_size)
+    device = _resolve_device(device)
     validation = list(validation)
     if not validation:
         raise ValueError("validation split must not be empty")
@@ -447,7 +474,8 @@ def v2_evaluate(model, cache: V2Cache, validation, spec: dict, *,
     points = []
     for idxs in _chunk_indices(range(start, start + len(validation)), batch_size):
         x, n, y, raw_targets = _batch_tensors(cache, idxs, spec,
-                                              with_raw_targets=True)
+                                              with_raw_targets=True,
+                                              device=device)
         with torch.no_grad():
             preds = model(x, n)
         for k in range(len(idxs)):
@@ -460,7 +488,7 @@ def v2_evaluate(model, cache: V2Cache, validation, spec: dict, *,
 
 def build_v2_cnn_report(cohort, spec: dict, *, seed: int, epochs: int,
                         min_history=None, batch_size: int = DEFAULT_BATCH_SIZE,
-                        cache=None, cache_dir=None) -> dict:
+                        cache=None, cache_dir=None, device="cpu") -> dict:
     """Memory-bounded v2 flow -> sealed validation report binding the spec.
 
     ``min_history`` is forwarded to :func:`build_v2_cache` so a multi-arm
@@ -486,9 +514,10 @@ def build_v2_cnn_report(cohort, spec: dict, *, seed: int, epochs: int,
     # eligible row lists are authoritative.
     model, info = fit_v2_model(cache, cache.train_rows(),
                                cache.validation_rows(), spec,
-                               seed=seed, epochs=epochs, batch_size=batch_size)
+                               seed=seed, epochs=epochs, batch_size=batch_size,
+                               device=device)
     points = v2_evaluate(model, cache, cache.validation_rows(), spec,
-                         batch_size=batch_size)
+                         batch_size=batch_size, device=device)
     validation = v2_metrics(points)
     report = {
         "format": _FORMAT,

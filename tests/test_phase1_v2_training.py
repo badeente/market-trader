@@ -22,6 +22,20 @@ requires_torch = pytest.mark.skipif(
     reason="v2 training recipe requires optional Torch",
 )
 
+# Optional-GPU gate: the v2 recipe takes an OPTIONAL ``device`` (default
+# 'cpu'). This test RUNS where a CUDA/ROCm GPU exists (the Nobara PC's RX
+# 7900 XTX shows up as cuda:0 under torch+rocm) and SKIPS cleanly elsewhere.
+try:  # guarded so collection never crashes where Torch is absent
+    import torch as _torch
+
+    _HAS_CUDA = bool(_torch.cuda.is_available())
+except ImportError:
+    _torch = None
+    _HAS_CUDA = False
+
+requires_cuda = pytest.mark.skipif(
+    not _HAS_CUDA, reason="needs a CUDA/ROCm GPU")
+
 _V2_FORMAT = "market-trader.cnn-v2-validation.v1"
 
 
@@ -336,3 +350,29 @@ def test_report_fits_on_eligible_rows_when_some_are_ineligible():
     assert report["cohort"]["validation"] == 6
     assert report["validation"]["row_count"] == 6
     assert "validation_mse" in report["validation"]
+
+
+# --- optional GPU/device support (skips cleanly on CPU-only machines) ---
+
+@requires_cuda
+def test_fit_v2_model_on_cuda_is_device_and_deterministic():
+    """The recipe's OPTIONAL ``device`` moves model + batch tensors onto a
+    CUDA/ROCm device; same seed stays deterministic there too."""
+    from market_trader.cnn_v2_training import build_v2_cache, fit_v2_model
+    candles = _candles(100)
+    cohort = _cohort_from(candles, _ELIGIBLE_TRAIN, _ELIGIBLE_VAL)
+    cache = build_v2_cache(cohort, _spec(n_candles=8), min_history=50)
+    spec = _spec(n_candles=8)
+    m1, info1 = fit_v2_model(cache, cohort.training.train,
+                             cohort.training.validation, spec, seed=3, epochs=2,
+                             batch_size=4, device="cuda")
+    # the fitted model itself lives on the GPU
+    assert next(m1.parameters()).device.type == "cuda"
+    # determinism: same device+seed+epochs+batch_size -> identical params
+    m2, info2 = fit_v2_model(cache, cohort.training.train,
+                             cohort.training.validation, spec, seed=3, epochs=2,
+                             batch_size=4, device="cuda")
+    assert {k: v.tolist() for k, v in m1.state_dict().items()} == \
+           {k: v.tolist() for k, v in m2.state_dict().items()}
+    assert info1 == info2
+    assert info1["epochs_run"] >= 1
