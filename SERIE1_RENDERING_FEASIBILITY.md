@@ -95,7 +95,7 @@ the estimates above fall out of it.
 
 ### The run is data-pipeline bound, not GPU- or render-bound
 
-Observed mid-run (arm A "candles", seeds 0+1 done):
+Observed during the run (and confirmed by how it finished):
 
 - `SERIE1_DEVICE=cuda` **is** set and the GPU **is** engaged (card1 holds
   ~1.4 GB VRAM) — but `gpu_busy_percent` is only **~16 %** while the main thread
@@ -106,33 +106,28 @@ Observed mid-run (arm A "candles", seeds 0+1 done):
   deserialization + tensor building starve the GPU, which idles ~84 % of the
   time. Measured pace: **~150 s/epoch**, i.e. ~1.25 h per seed of pure
   train+eval once the render cache is warm.
-- **Consequence:** the full Serie-1 at this pace is **~9 h total** (≈ 5.8 h
-  remaining after seeds 0–1), *not* the "~2–3 h" in the table above — that row
-  assumed GPU-bound training. In reality the **data pipeline dominates**, with
-  the 7900 XTX mostly idle.
+- **Consequence (confirmed by the finished run):** Serie-1 took **~10 h wall**
+  (08:50 → 18:57 UTC), *not* the "~2–3 h" in the table above — that row assumed
+  GPU-bound training. In reality the **data pipeline dominates** and the 7900 XTX
+  stayed mostly idle throughout.
 
 This refines the earlier finding: rendering was *the* bottleneck on the i5 /
 CPU-only path. Once a GPU removes the training-compute cost, the next bottleneck
 is the **per-epoch disk-cache re-reads**, not the renderer and not the GPU.
 
-### Optimization identified (pending decision)
+### Optimization identified (not applied this run)
 
-Retain the rendered rows **in RAM** (the arm-A render cache — 5.2 GB — is already
-on disk and reusable, so **no re-render is needed**) and slice mini-batches from
-memory instead of re-reading ~24 720 pkls per epoch. Expected: GPU utilization up,
-full run **~2 h instead of ~9 h**, with **identical deterministic results**
-(same cache, same seeds — only the loading path changes). Pending Andreas's call:
-let the current run finish (~5.8 h more) vs optimize + restart reusing the cached
-renders (~2 h).
+Retain the rendered rows **in RAM** and slice mini-batches from memory instead of
+re-reading ~24 720 pkls per epoch. Expected: GPU utilization up, full run **~2 h
+instead of ~10 h**, with **identical deterministic results** (same cache, same
+seeds — only the loading path changes); the renders are already cached on disk,
+so no re-render is needed. Andreas chose to let this run finish as-is (~10 h);
+the RAM-resident loading stays a future optimisation for the next sweeps.
 
-### Early partial results (arm A "candles", pre-optimization)
+### Results
 
-| seed | validation_mse | wall | note |
-|---|---|---|---|
-| 0 | 0.000002 | 7204 s | includes the arm-A render |
-| 1 | 0.000002 | 4496 s | render cache hit (no re-render) |
-
-Both candles seeds land at val_mse ≈ 2e-6 (RMS error ~0.14 %, the scale of the
-30-min forward-return targets) — a stable near-mean predictor so far. Whether EMA
-adds signal needs the `+EMA` arm plus the `zero_return_mse` baseline (reported
-separately per B8); neither is available until the run completes.
+The run completed all 6 runs (2 arms × 3 seeds). Full results, the predict-zero
+baseline comparison and the verdict are in **`SERIE1_RESULTS.md`**. Headline:
+neither arm beats the predict-zero baseline (1.921087e-06) and EMA adds no
+signal — but 30 epochs underfit, so it is a first signal, not a final verdict.
+The ~10 h wall is the data-pipeline-bound cost of running it this way.
