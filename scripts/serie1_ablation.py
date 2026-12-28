@@ -131,9 +131,13 @@ def main() -> int:
 
     results = []
     for arm_name, spec in (("candles", ARM_A), ("candles+ema50", ARM_B)):
-        # build the lazy cache ONCE per arm; reuse across seeds (decision A
-        # eligibility + shared min_history keep both arms comparable).
-        arm_cache = build_v2_cache(cohort, spec, min_history=MIN_HISTORY)
+        # Build the lazy cache ONCE per arm with an on-disk render cache so the
+        # cohort is rendered a single time and reused across all seeds/epochs
+        # (rendering is the bottleneck — see SERIE1_RENDERING_FEASIBILITY.md).
+        # cache_dir lives under run_dir, i.e. on SERIE1_OUT_ROOT (the big /data
+        # partition on the PC), never on the small root partition.
+        arm_cache = build_v2_cache(cohort, spec, min_history=MIN_HISTORY,
+                                   cache_dir=run_dir / "render-cache" / arm_name)
         for seed in SEEDS:
             t = time.time()
             rep = build_v2_cnn_report(cohort, spec, seed=seed, epochs=EPOCHS,
