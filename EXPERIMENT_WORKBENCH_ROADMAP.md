@@ -1,5 +1,23 @@
 # Roadmap-Entwurf: ML-Experimentierumgebung für market-trader
 
+## Planungsnachtrag — 28. Dezember 2026: Performance vor weiterer CNN-Forschung
+
+Nach den abgeschlossenen Serie-1-Runs wird **PERF-1** als Zwischenpaket
+priorisiert: [Qwen4-Umsetzungsplan](SERIE1_PERFORMANCE_PLAN.md), eingeordnet in
+der [CNN-Roadmap](CNN_RESEARCH_SWEEP_ROADMAP.md).
+
+Reihenfolge: begrenzt profilieren → größten belegten Engpass gezielt ändern →
+unabhängige Paritäts-/Fehler-/Bestandsprüfung und A/B-Messung → getrennte
+Korrektur des Trainingsrezepts/der Normalisierung → kleiner genehmigter
+Kontrolllauf → weitere Forschungsserien. Keine neue Modell-/Zielsemantik im
+Performance-Paket und keine automatische Freigabe für Implementierung, reale
+Messungen, Fits, große Cache-Builds, Git-Abschluss oder Deployment.
+
+Teilpakete, geplante APIs/Dateien, Tests, private Artefakte, Ressourcen-Caps und
+Abnahmekriterien sind für begrenzte Qwen4-Implementierung festgelegt; Parent-
+Agent übernimmt unabhängige Prüfung. Die datierten älteren Forschungspläne
+unten beschreiben den damaligen Stand, nicht den inzwischen erfolgten Serie-1-Lauf.
+
 ## Planungsnachtrag — 27. Dezember 2026: CNN-Forschung
 
 Andreas hat die Ergänzungen zur nächsten Forschungsphase zur Dokumentation

@@ -1,8 +1,40 @@
 # CNN-Forschung & Run-Sweeps — Roadmap (Plan, kein Code)
 
-Planungsstand: 27. Dezember 2026. **Dies ist ein Plan, keine Umsetzung.**
+Planungsstand: 28. Dezember 2026. **Neue Planpakete sind noch keine Umsetzung.**
 Kein Code, keine Deployments, keine Fits daraus abgeleitet. Freigaben pro
 Phase erfolgen separat (mensch-im-Loop, wie bei AP9).
+
+## Vorrangiger Zwischenschritt — 28. Dezember 2026: PERF-1
+
+Serie 1 wurde inzwischen ausgeführt; Ergebnisse und Laufzeitbefunde stehen in
+[SERIE1_RESULTS.md](SERIE1_RESULTS.md) und
+[SERIE1_RENDERING_FEASIBILITY.md](SERIE1_RENDERING_FEASIBILITY.md). Die älteren
+„noch nicht gestartet“-Aussagen unten sind historische Planungsstände.
+
+Andreas hat nach dem Ergebnis-/Performance-Review einen konkret an Qwen4
+übergebbaren Zwischenplan beauftragt (Discord `1587204804541808651`):
+[PERF-1 — Datenpipeline messen und gezielt beschleunigen](SERIE1_PERFORMANCE_PLAN.md).
+
+**Aktuelle Reihenfolge vor weiteren Forschungsserien:**
+
+1. Abgeschlossene Serie 1 unverändert archivieren und Referenz/Stichprobe binden.
+2. **PERF-1A/B:** begrenztes Messwerkzeug; Cold-Aufbereitung, Warm-Ladepfad,
+   Batchbildung/Transfers und Compute-only getrennt messen. Kein großer Fit.
+3. **PERF-1C:** nur den belegten Hauptengpass optimieren; bevorzugter Kandidat
+   ist kompakter Array-/Memmap-Cache mit batchweisen Transfers, kein pauschales
+   Voll-RAM-Laden und kein vorweggenommener GPU-Renderer.
+4. **PERF-1D:** unabhängige Input-/Batch-/Prognose-/Metrik-Parität, Bestandstests
+   und begrenzter A/B-Benchmark; neue Zeit-/Speicherbudgets ableiten.
+5. Normalisierungs-/Trainingsrezept und vollständige künftige Run-Nachweise als
+   **separates semantisches Paket** klären; anschließend kleiner freigegebener
+   Kontrolllauf, erst danach weitere Ablationen/Sweeps.
+
+Der verlinkte Plan legt Code-Einstiegspunkte, geplante Schnittstellen/Dateien,
+Testfälle, Ressourcen-Caps, Abbruch, Teilpakete und Abnahmekriterien fest.
+Qwen4 implementiert abgegrenzt; Parent-Agent prüft unabhängig. Messung kommt vor
+Optimierungsfestlegung. Weitere Epochen oder bessere GPU-Auslastung allein sind
+kein Erfolgskriterium. Kein neues Training, Cache-Großbau, Dienstbetrieb,
+Commit/Push oder Deployment aus diesem Dokumentationsauftrag ableiten.
 
 ## Vorrangige Präzisierung — 27. Dezember 2026
 
