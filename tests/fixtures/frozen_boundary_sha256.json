@@ -1,0 +1,21 @@
+{
+  "frozen_modules": {
+    "baseline.py": "cb6ff4cf7ffd3c2c212d0ccc7f634254fc3c374490eeb64faa25da775c27ed6f",
+    "image_neural.py": "5ae725c9fb56bd66f0c9d3e291711dc4bc5f82852ce84576719d25f234f251b8",
+    "image_neural_seeded.py": "06023bdc18520124cbcf2cb32b227b2d53dc3ce497b92734d6de7a06d477b751",
+    "image_pixels_v1.py": "f6340673c8047906d65241cf41b9eccf0cff1f77c24822cb2d4fb3479459f4a5",
+    "image_training_data.py": "d4b9f8fd9bb435a0d3f879e5b58bce460573b98afaad8263bebe88993e9cb8c0"
+  },
+  "serie1_artifacts": {
+    "var/market-trader/experiments/serie1-20261227T201808Z/cohort/development-dataset.json": "b9693bb2f55977af2185068932488009855d4131cb55033145f0767a2009ba5d",
+    "var/market-trader/experiments/serie1-20261227T201808Z/cohort/training-data.json": "f14390c470bbc4355241a3cab6037e878538e701a85a117af7e65048620989d5",
+    "var/market-trader/experiments/serie1-20261227T202529Z/cohort/development-dataset.json": "b9693bb2f55977af2185068932488009855d4131cb55033145f0767a2009ba5d",
+    "var/market-trader/experiments/serie1-20261227T202529Z/cohort/training-data.json": "f14390c470bbc4355241a3cab6037e878538e701a85a117af7e65048620989d5",
+    "var/market-trader/experiments/serie1-20261227T210313Z/cohort/development-dataset.json": "b9693bb2f55977af2185068932488009855d4131cb55033145f0767a2009ba5d",
+    "var/market-trader/experiments/serie1-20261227T210313Z/cohort/training-data.json": "f14390c470bbc4355241a3cab6037e878538e701a85a117af7e65048620989d5",
+    "var/market-trader/experiments/serie1-20261227T210541Z/cohort/development-dataset.json": "b9693bb2f55977af2185068932488009855d4131cb55033145f0767a2009ba5d",
+    "var/market-trader/experiments/serie1-20261227T210541Z/cohort/training-data.json": "f14390c470bbc4355241a3cab6037e878538e701a85a117af7e65048620989d5",
+    "var/market-trader/experiments/serie1-20261227T210928Z/cohort/development-dataset.json": "b9693bb2f55977af2185068932488009855d4131cb55033145f0767a2009ba5d",
+    "var/market-trader/experiments/serie1-20261227T210928Z/cohort/training-data.json": "f14390c470bbc4355241a3cab6037e878538e701a85a117af7e65048620989d5"
+  }
+}

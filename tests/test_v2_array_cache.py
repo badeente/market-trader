@@ -280,12 +280,20 @@ def test_multi_ema_numeric_payload_exact(tmp_path):
     assert manifest["payloads"]["numeric"]["shape"] == [8, 2]
     assert manifest["payloads"]["numeric"]["bytes"] == 8 * 2 * 8
 
+    # 2026-12 semantic correction: the numeric payload is TRAIN-ONLY
+    # Z-SCORED per the spec field normalization="train-only-zscore". The
+    # expectation is therefore the RAW EMA vector passed through the stats
+    # fitted INDEPENDENTLY here over the eligible TRAIN rows (decision A
+    # keeps every bundle row eligible at the shared threshold).
+    from market_trader.cnn_v2_training import fit_numeric_zscore
+    zscore = fit_numeric_zscore(candles, train, (20, 50))
     _, numeric, _ = cache.read_batch(list(range(8)))
     assert numeric is not None
     assert numeric.dtype == torch.float64
     assert tuple(numeric.shape) == (8, 2)
     for i, row in enumerate(train + validation):
-        expected = _ema_vector(candles, (20, 50), row.decision_at)
+        raw = _ema_vector(candles, (20, 50), row.decision_at)
+        expected = zscore.apply(raw)
         got = tuple(float(v) for v in numeric[i])
         assert len(got) == 2
         for g, e in zip(got, expected):

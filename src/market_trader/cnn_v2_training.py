@@ -6,6 +6,16 @@ training recipe so a Serie-1 ablation run can be produced:
 * inputs      -- ``chart_images_v2.render_candles`` + ``image_pixels_v2.
   tensor_values`` (candle-only RGB CHW) fused with the SEPARATE numeric EMA
   dense input from ``numeric_input.ema_features`` (contract F5/B5);
+* numeric norm-- the v2 spec has always declared ``normalization=
+  "train-only-zscore"`` (part of every arm's input_signature), and the
+  numeric dense input ACTUALLY honors it since the 2026-12 semantic
+  correction: per EMA period, mean/population-std are fitted on the
+  ELIGIBLE TRAIN rows ONLY (``fit_numeric_zscore``) and applied to every
+  row's numeric (train AND validation) at packaging time
+  (``V2Cache.row`` / the array-cache rebuild). The raw producers
+  (``numeric_input.ema_features``, ``_ema_vector``, ``v2_row_input``) stay
+  RAW by contract; a degenerate constant feature (train std == 0) fails
+  closed instead of dividing by zero;
 * architecture-- frozen per spec via ``cnn_v2.derive_architecture``;
 * fit         -- bounded, deterministic MSE fit of ``cnn_v2_model.CnnV2Model``
   with early stopping on validation MSE;
@@ -120,6 +130,104 @@ def _ema_vector(candles, periods, decision_at) -> tuple[float, ...]:
     return tuple(out)
 
 
+# --- train-only z-score of the numeric EMA dense input (semantic correction,
+# --- 2026-12: the spec field normalization="train-only-zscore" was declared
+# --- in every v2 arm spec (and hashed into input_signature) but NEVER
+# --- APPLIED — the numeric input fed the model raw price-scale EMA values.
+# --- This implements the declared behavior; the RAW producers above stay
+# --- untouched by contract, normalization happens at packaging time.) ---
+
+_NORMALIZATION_MODE = "train-only-zscore"
+
+
+class NumericZScoreStats:
+    """Per-EMA-period (mean, population std) fitted on TRAIN rows ONLY.
+
+    Frozen value object: ``periods`` aligned 1:1 with ``means``/``stds``
+    (plain float64). ``apply`` transforms one RAW numeric vector with the
+    TRAIN stats — the SAME stats for every row, so validation rows can
+    never influence them (no leakage by construction). Pure function of
+    its inputs: identical inputs => bit-identical results.
+    """
+
+    __slots__ = ("periods", "means", "stds")
+
+    def __init__(self, periods, means, stds):
+        self.periods = tuple(periods)
+        self.means = tuple(means)
+        self.stds = tuple(stds)
+
+    def apply(self, numeric):
+        """z = (raw - mean_train) / std_train per period (float64)."""
+        numeric = tuple(numeric)
+        if len(numeric) != len(self.periods):
+            raise ValueError(
+                f"numeric vector length {len(numeric)} disagrees with the "
+                f"{len(self.periods)} fitted EMA period(s)")
+        return tuple((float(v) - m) / s
+                     for v, m, s in zip(numeric, self.means, self.stds))
+
+    def to_manifest(self) -> dict:
+        """Canonical, bit-exact provenance record (hex floats)."""
+        return {
+            "mode": _NORMALIZATION_MODE,
+            "statistic": "population_std_ddof0",
+            "fit_rows": "eligible-train-only",
+            "stats": [
+                {"period": int(p), "mean_hex": m.hex(), "std_hex": s.hex()}
+                for p, m, s in zip(self.periods, self.means, self.stds)
+            ],
+        }
+
+
+def fit_numeric_zscore(candles, train_rows, periods, *, spec=None):
+    """Fit the train-only z-score stats for the numeric EMA input.
+
+    Per EMA period, collects the RAW decision-candle EMA value (exactly
+    what :func:`_ema_vector` returns) over the given — ELIGIBLE TRAIN —
+    rows and computes the mean and POPULATION standard deviation (ddof=0)
+    in float64. Returns ``None`` when ``periods`` is empty (EMA-free arm:
+    nothing to fit, nothing to normalize, never an error). Fails closed:
+    an empty train row set or a degenerate constant feature (train
+    std == 0) raises ValueError instead of dividing by zero or silently
+    passing raw values through. When ``spec`` is given, its declared
+    ``normalization`` mode MUST be ``"train-only-zscore"`` — any other
+    declared mode is rejected rather than ignored.
+    """
+    periods = tuple(int(p) for p in periods)
+    if not periods:
+        return None
+    if spec is not None:
+        mode = spec.get("normalization")
+        if mode != _NORMALIZATION_MODE:
+            raise ValueError(
+                f"spec normalization {mode!r}: the v2 numeric EMA input "
+                f"only implements {_NORMALIZATION_MODE!r} (declared-but-"
+                f"unknown modes are refused, never silently ignored)")
+    rows = list(train_rows)
+    if not rows:
+        raise ValueError(
+            "numeric z-score: the eligible TRAIN row set must not be "
+            "empty — refusing to fit stats on nothing")
+    vectors = [_ema_vector(candles, periods, row.decision_at) for row in rows]
+    n = len(vectors)
+    means: list[float] = []
+    stds: list[float] = []
+    for j, period in enumerate(periods):
+        column = [float(v[j]) for v in vectors]
+        mean = math.fsum(column) / n
+        variance = math.fsum((x - mean) ** 2 for x in column) / n
+        std = math.sqrt(variance)
+        if std == 0.0:
+            raise ValueError(
+                f"numeric z-score: degenerate EMA period {period} — the "
+                f"train std is exactly 0 (constant feature); refusing to "
+                f"divide by zero or fabricate values")
+        means.append(mean)
+        stds.append(std)
+    return NumericZScoreStats(periods, means, stds)
+
+
 def v2_row_input(row, candles, spec: dict):
     """Build one v2 training input: (image_flat, numeric, target).
 
@@ -166,7 +274,18 @@ class V2Cache:
     per-row id (position + decision time + target + spec signature + cohort
     fingerprint). Entries are written atomically and validated on read; any
     miss/corruption falls back to a fresh render, so correctness never
-    depends on persistence.
+    depends on persistence. The on-disk entries hold the RAW ``(image,
+    numeric, target)`` triple; the train-only z-score of the numeric EMA
+    input (spec ``normalization="train-only-zscore"``, 2026-12 semantic
+    correction) is fitted LAZILY on the first ``row()`` access — over the
+    ELIGIBLE TRAIN rows ONLY — and applied at egress to EVERY row (train AND
+    validation) with those same TRAIN stats. Pre-correction caches therefore
+    stay readable: their raw entries are normalized on read, deterministically.
+
+    ``numeric_zscore_stats()`` exposes the fitted stats (``None`` for the
+    EMA-free arm); a degenerate constant feature (train std == 0) or an
+    unsupported declared normalization mode raises instead of passing raw
+    values through.
     """
 
     def __init__(self, rows, candles, spec: dict, *, train_count: int,
@@ -179,6 +298,29 @@ class V2Cache:
         self.excluded_count = excluded_count  # rows dropped by eligibility (A)
         self._disk_dir = str(cache_dir) if cache_dir else None
         self._cache_key = cache_key
+        # Train-only z-score of the numeric EMA input: fitted lazily on first
+        # use (keeps construction cheap/bounded), then reused verbatim.
+        self._zscore = None
+        self._zscore_fitted = False
+
+    # -- train-only z-score of the numeric dense input ----------------------
+
+    def numeric_zscore_stats(self):
+        """The fitted :class:`NumericZScoreStats` (``None`` for the EMA-free
+        arm). Fitted on the ELIGIBLE TRAIN rows ONLY — validation rows never
+        contribute — and applied to every row's numeric at egress."""
+        if self._zscore_fitted:
+            return self._zscore
+        periods = tuple(int(p) for p in self._spec.get("ema_periods", ()))
+        if periods:
+            # May raise (fail-closed): empty train rows / std == 0 / unknown
+            # declared mode. On raise NOTHING is memoized, so every access
+            # keeps failing closed instead of silently passing raw values.
+            self._zscore = fit_numeric_zscore(
+                self._candles, self._rows[:self.train_count], periods,
+                spec=self._spec)
+        self._zscore_fitted = True
+        return self._zscore
 
     # -- optional on-disk render cache (correctness never depends on it) --
 
@@ -227,13 +369,24 @@ class V2Cache:
     # -- public row access: render-on-demand, bounded by ONE row --
 
     def row(self, i: int):
+        """One row's MODEL-FACING input: ``(image_flat, numeric, target)``
+        with the numeric EMA vector TRAIN-ONLY Z-SCORED per spec
+        (``normalization="train-only-zscore"``). The raw producer triple
+        (render + EMA) stays untouched underneath; the fitted TRAIN stats
+        are applied here at egress to EVERY row. Deterministic in the cache
+        contents; fails closed on degenerate features."""
         if not 0 <= i < self.row_count:
             raise IndexError(f"v2 cache row {i} out of range")
         cached = self._load_disk(i)
         if cached is not None:
-            return cached
-        value = v2_row_input(self._rows[i], self._candles, self._spec)
-        self._store_disk(i, value)
+            value = cached
+        else:
+            value = v2_row_input(self._rows[i], self._candles, self._spec)
+            self._store_disk(i, value)
+        zscore = self.numeric_zscore_stats()
+        if zscore is not None and value[1]:
+            image_flat, numeric, target = value
+            return image_flat, zscore.apply(numeric), target
         return value
 
     def train_rows(self):

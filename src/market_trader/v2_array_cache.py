@@ -61,7 +61,7 @@ import torch
 
 from market_trader.cnn_v2 import derive_architecture
 from market_trader.cnn_v2_training import (
-    _causal_history_count, _resolve_device, v2_row_input,
+    _causal_history_count, _resolve_device, fit_numeric_zscore, v2_row_input,
 )
 from market_trader.image_spec import input_signature, validate_spec
 
@@ -274,6 +274,23 @@ def build_array_cache(source, spec: dict, output_dir, budget=None, *,
             f"eligible row count {row_count} exceeds budget.max_rows "
             f"{budget['max_rows']} (nothing was written)")
 
+    # Train-only z-score of the numeric EMA input (spec normalization=
+    # "train-only-zscore"): fitted ONCE over the ELIGIBLE TRAIN rows here,
+    # applied to EVERY regenerated row so the payloads are bit-identical to
+    # the legacy ``V2Cache.row`` egress. Fails closed BEFORE any directory
+    # is created (degenerate std == 0 / empty train set / unknown mode).
+    zscore = None
+    if numeric_dim:
+        try:
+            zscore = fit_numeric_zscore(candles, rows[:train_count],
+                                        tuple(int(p) for p in
+                                              spec.get("ema_periods", ())),
+                                        spec=spec)
+        except ValueError as exc:
+            raise ArrayCacheError(
+                f"numeric z-score fit failed; nothing was written: {exc}"
+            ) from exc
+
     out_dir = str(output_dir)
     if os.path.islink(out_dir):
         raise ArrayCacheError(f"output_dir must not be a symlink: {out_dir}")
@@ -329,6 +346,10 @@ def build_array_cache(source, spec: dict, output_dir, budget=None, *,
         try:
             for i, row in enumerate(rows):
                 image_flat, numeric, target = v2_row_input(row, candles, spec)
+                if zscore is not None:
+                    # Same TRAIN stats for every row -> bit-parity with the
+                    # legacy V2Cache.row egress (train AND validation rows).
+                    numeric = zscore.apply(numeric)
                 _validate_row_payload(image_flat, numeric, target,
                                       channels=channels, height=height,
                                       width=width, numeric_dim=numeric_dim,
@@ -471,6 +492,13 @@ def build_array_cache(source, spec: dict, output_dir, budget=None, *,
                 "regenerated_via": "market_trader.cnn_v2_training."
                                    "v2_row_input",
                 "pickle_adopted": False,
+                # Train-only z-score of the numeric EMA input (spec field
+                # normalization="train-only-zscore", actually APPLIED since
+                # the 2026-12 semantic correction): stats fitted on the
+                # ELIGIBLE TRAIN rows ONLY, recorded bit-exactly so a cache
+                # proves which normalization produced its numeric payload.
+                "numeric_normalization": (zscore.to_manifest()
+                                          if zscore is not None else None),
             },
             "budget": budget,
         }
