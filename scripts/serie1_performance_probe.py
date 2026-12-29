@@ -12,8 +12,9 @@ only as a supervised CHILD process of this entry:
       captured; on overrun it stops ONLY its own child process group,
       documents the abort, and never auto-retries,
     - guarantees a versioned ``performance.json`` (format
-      market-trader.serie1-performance.v1) exists in the output dir, even
-      when the child was killed before it could seal its own report.
+      market-trader.serie1-performance.v2 — see probe.REPORT_FORMAT) exists
+      in the output dir, even when the child was killed before it could seal
+      its own report. Historical v1 reports on disk are never rewritten.
 
 Usage (ap3 torch venv, from the repo root):
   PYTHONPATH=src <ap3>/bin/python scripts/serie1_performance_probe.py \
@@ -25,7 +26,12 @@ Usage (ap3 torch venv, from the repo root):
 
 A requested-but-unavailable GPU ERRORs (exit code 2); it never silently
 falls back to CPU, and a missing GPU measurement is never reported as a
-zero-second success.
+zero-second success. A cuda run sealed WITHOUT genuine collected GPU
+evidence fails with the report's documented NON-ZERO exit code
+(EXIT_CODE_MISSING_GPU_EVIDENCE = 4) propagated through supervisor and
+child — never exit 0 at status=failed. Reports are versioned
+(market-trader.serie1-performance.v2); historical v1 reports on disk are
+never rewritten.
 """
 from __future__ import annotations
 
@@ -47,6 +53,21 @@ EXIT_VALIDATION = 2     # invalid request / unavailable GPU / identity failure
 EXIT_COMPLETED = 0      # measurement completed and sealed
 EXIT_FAILED = 1         # measurement ran but failed (technical error)
 EXIT_ABORTED = 3        # supervisor stopped the child (wall/RSS/output cap)
+# NOTE: a cuda run sealed without genuine GPU evidence carries the report's
+# own documented NON-ZERO code (probe.EXIT_CODE_MISSING_GPU_EVIDENCE = 4);
+# that code is propagated by child AND supervisor, never replaced by 0.
+
+
+def _propagate_exit(status: str, code) -> int:
+    """Map a supervised/child result to a stable NON-ZERO exit code for any
+    non-completed status (fail-closed: status=failed must NEVER exit 0)."""
+    if status == "completed":
+        return EXIT_COMPLETED
+    if status == "aborted":
+        return EXIT_ABORTED
+    if isinstance(code, int) and not isinstance(code, bool) and code > 0:
+        return code
+    return EXIT_FAILED
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -108,16 +129,14 @@ def _cli_to_kwargs(args: argparse.Namespace) -> dict:
 
 def _execute_child(kwargs: dict) -> int:
     """CHILD mode: run the ONE bounded measurement in-process and seal the
-    versioned report. Exits with the documented code for its status."""
+    versioned report. Exits with the documented code for its status — a
+    cuda run without genuine GPU evidence propagates the report's NON-ZERO
+    code (4), never 0."""
     request = probe.validate_probe_request(**kwargs)
     report = probe.run_probe(request)
     status = report["status"]
     print(f"[probe] status={status} reason={report.get('reason')}")
-    if status == "completed":
-        return EXIT_COMPLETED
-    if status == "aborted":
-        return EXIT_ABORTED
-    return EXIT_FAILED
+    return _propagate_exit(status, report.get("exit_code"))
 
 
 def _write_abort_report(output_dir: str, supervision: dict, request_kwargs: dict) -> None:
@@ -217,8 +236,9 @@ def main(argv=None) -> int:
           f"reason={supervision['reason']}")
     if supervision["status"] != "completed":
         _write_abort_report(request.output_dir, supervision, kwargs)
-        return {"aborted": EXIT_ABORTED, "failed": EXIT_FAILED}.get(
-            supervision["status"], EXIT_FAILED)
+        # Propagate the child's documented NON-ZERO code (e.g. 4 for missing
+        # GPU evidence); fail-closed: status=failed must NEVER exit 0.
+        return _propagate_exit(supervision["status"], supervision["exit_code"])
     return EXIT_COMPLETED
 
 

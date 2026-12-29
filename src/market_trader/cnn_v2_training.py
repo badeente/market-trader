@@ -139,6 +139,40 @@ def _ema_vector(candles, periods, decision_at) -> tuple[float, ...]:
 
 _NORMALIZATION_MODE = "train-only-zscore"
 
+# Explicit SEMANTIC VERSION of the corrected numeric input path. The declared
+# spec ``input_signature`` is UNCHANGED between the raw-EMA era and the
+# corrected z-score era (the spec always declared normalization=
+# "train-only-zscore"), so it alone can NEVER distinguish a raw-EMA cache
+# from a z-scored one. Caches/reports/runs therefore bind THIS version plus
+# the fitted TRAIN stats (NumericZScoreStats.to_manifest) explicitly.
+NUMERIC_SEMANTIC_VERSION = "v2-numeric-train-zscore-2026-12"
+
+# Input backends for the EXISTING trainer. "legacy" renders through the lazy
+# V2Cache (corrected egress: train-only z-score applied at V2Cache.row);
+# "array" reads the compact ArrayCache via its OWN batch_tensors path. Both
+# backends share the SAME corrected semantics — there is no raw-vs-z-score
+# comparison; an incompatible backend/cache combination FAILS CLOSED.
+INPUT_BACKEND_LEGACY = "legacy"
+INPUT_BACKEND_ARRAY = "array"
+INPUT_BACKENDS = (INPUT_BACKEND_LEGACY, INPUT_BACKEND_ARRAY)
+
+
+def _require_backend(backend) -> str:
+    if not isinstance(backend, str) or backend not in INPUT_BACKENDS:
+        raise ValueError(
+            f"backend: expected one of {INPUT_BACKENDS}, got {backend!r}")
+    return backend
+
+
+def _is_array_cache(cache) -> bool:
+    """Duck-typed ArrayCache detection (no import cycle: v2_array_cache
+    imports THIS module, so this module must not import it back)."""
+    return hasattr(cache, "batch_tensors") and not hasattr(cache, "row")
+
+
+def _is_legacy_cache(cache) -> bool:
+    return hasattr(cache, "row") and not hasattr(cache, "batch_tensors")
+
 
 class NumericZScoreStats:
     """Per-EMA-period (mean, population std) fitted on TRAIN rows ONLY.
@@ -445,19 +479,45 @@ def _chunk_indices(indices, size: int):
         yield indices[start:start + size]
 
 
-def _batch_tensors(cache: V2Cache, indices, spec: dict, *, with_raw_targets=False,
-                   device="cpu"):
-    """Materialize ONE mini-batch; images scaled to [0,1].
+def _batch_tensors(cache, indices, spec: dict, *, with_raw_targets=False,
+                   device="cpu", backend=INPUT_BACKEND_LEGACY):
+    """Materialize ONE mini-batch; images scaled to [0,1]. THE batch entry
+    point of the existing trainer — explicit BACKEND SELECTION happens HERE.
 
-    Renders only the rows of THIS batch (via the lazy cache) into a single
-    ``[B, C, H, W]`` image tensor + numeric + targets (+ optional list of the
-    rows' original Python-float labels), so peak memory scales with
-    ``len(indices)`` (<= batch_size), never with the cohort. Callers that must
-    report exact label values rather than tensor-rounded ones pass
-    ``with_raw_targets=True`` and read the 4th element. Rendering stays CPU
-    work (the lazy cache is CPU); only the batch tensors live on ``device``.
+    * ``backend="legacy"`` (default): renders only the rows of THIS batch via
+      the lazy :class:`V2Cache` (corrected egress: train-only z-score applied
+      at ``V2Cache.row``) into a single ``[B, C, H, W]`` image tensor +
+      numeric + targets (+ optional list of the rows' original Python-float
+      labels). Peak memory scales with ``len(indices)`` (<= batch_size), never
+      with the cohort. Rendering stays CPU work; only the batch tensors live
+      on ``device``.
+    * ``backend="array"``: materializes the batch through the compact
+      :class:`~market_trader.v2_array_cache.ArrayCache` OWN
+      ``ArrayCache.batch_tensors`` path — bit-identical conversion steps
+      (uint8 -> float32 -> /255.0; float64 raw numerics/targets -> float32),
+      the SAME corrected z-scored semantics baked into the cache payloads,
+      and the SAME 4-tuple return contract (including optional raw targets).
+
+    Both backends consume the SAME full TRAIN stats, images/target values,
+    order, dtypes — an incompatible cache/backend pair FAILS CLOSED (never a
+    silent fallback to the other path). Callers that must report exact label
+    values rather than tensor-rounded ones pass ``with_raw_targets=True`` and
+    read the 4th element.
     """
+    backend = _require_backend(backend)
     device = _resolve_device(device)
+    if backend == INPUT_BACKEND_ARRAY:
+        if not _is_array_cache(cache):
+            raise ValueError(
+                "backend='array' requires an opened ArrayCache "
+                "(market_trader.v2_array_cache); refusing a silent legacy "
+                "fallback")
+        return cache.batch_tensors(indices, device=str(device),
+                                   with_raw_targets=with_raw_targets)
+    if not _is_legacy_cache(cache):
+        raise ValueError(
+            "backend='legacy' requires a V2Cache; an ArrayCache was passed "
+            "with backend='legacy' (refusing mixed/incorrect wiring)")
     arch = derive_architecture(spec)
     channels, height, width = arch["input_shape"]
     numeric_dim = arch["numeric_input_dim"]
@@ -488,8 +548,8 @@ def _batch_tensors(cache: V2Cache, indices, spec: dict, *, with_raw_targets=Fals
 
 
 @torch.no_grad()
-def _mse_over(model, cache: V2Cache, start: int, end: int, spec: dict,
-              batch_size: int, device="cpu") -> float:
+def _mse_over(model, cache, start: int, end: int, spec: dict,
+              batch_size: int, device="cpu", backend=INPUT_BACKEND_LEGACY) -> float:
     """Mean squared error over cache rows [start, end), evaluated in
     mini-batches (no full-cohort tensor). Sum-of-squares accumulated in a
     FIXED batch order, so the value is deterministic."""
@@ -498,14 +558,15 @@ def _mse_over(model, cache: V2Cache, start: int, end: int, spec: dict,
         return 0.0
     squared_sum = 0.0
     for idxs in _chunk_indices(range(start, end), batch_size):
-        x, n, y, _ = _batch_tensors(cache, idxs, spec, device=device)
+        x, n, y, _ = _batch_tensors(cache, idxs, spec, device=device,
+                                    backend=backend)
         squared_sum += float(((model(x, n) - y) ** 2).sum())
     return squared_sum / count
 
 
-def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
+def fit_v2_model(cache, train, validation, spec: dict, *,
                  seed: int, epochs: int, batch_size: int = DEFAULT_BATCH_SIZE,
-                 patience=None, device="cpu"):
+                 patience=None, device="cpu", backend=INPUT_BACKEND_LEGACY):
     """Deterministic memory-bounded MSE fit; returns (model, info).
 
     Sequential MINI-BATCH Adam: each epoch walks the train rows in fixed
@@ -517,8 +578,20 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
     stopping tracks the best validation MSE (evaluated in mini-batches too)
     and restores the best weights; ``info`` reports the actually consumed
     epochs (F6), never just the budget.
+
+    ``backend`` selects the INPUT path at the single batch entry point
+    (:func:`_batch_tensors`): ``"legacy"`` (default, lazy V2Cache render with
+    the corrected train-only z-score egress) or ``"array"`` (the compact
+    ArrayCache's own ``batch_tensors`` path). The cache object MUST match the
+    backend — mismatches fail closed, there is no silent fallback. Both
+    backends share the SAME corrected semantics: identical full TRAIN stats,
+    images/target values, order, dtypes, loss, optimizer and checkpoint rules;
+    validation rows can NEVER influence the fitted stats. ``info`` records the
+    backend, the numeric SEMANTIC VERSION and the bound normalization-stats
+    provenance as part of the run proof.
     """
     validate_spec(spec)
+    backend = _require_backend(backend)
     batch_size = _require_batch_size(batch_size)
     train = list(train)
     validation = list(validation)
@@ -528,6 +601,18 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
         raise ValueError("validation split must not be empty")
     _require_bounded(len(train), "train split")
     _require_bounded(len(validation), "validation split")
+    if backend == INPUT_BACKEND_ARRAY:
+        if not _is_array_cache(cache):
+            raise ValueError(
+                "backend='array' requires an opened ArrayCache; refusing a "
+                "silent legacy fallback")
+        if input_signature(cache.spec) != input_signature(spec):
+            raise ValueError("array cache spec disagrees with the fit spec "
+                             "(wrong recipe)")
+    elif not _is_legacy_cache(cache):
+        raise ValueError(
+            "backend='legacy' requires a V2Cache; got an incompatible input "
+            "object (refusing mixed/incorrect wiring)")
     if len(train) != cache.train_count:
         raise ValueError("train split disagrees with the cache split counts")
     if cache.row_count - cache.train_count != len(validation):
@@ -550,14 +635,15 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
     batches_per_epoch = math.ceil(len(train) / batch_size)
     for _ in range(epochs):
         for idxs in _chunk_indices(range(cache.train_count), batch_size):
-            x, n, y, _ = _batch_tensors(cache, idxs, spec, device=device)
+            x, n, y, _ = _batch_tensors(cache, idxs, spec, device=device,
+                                        backend=backend)
             optimizer.zero_grad(set_to_none=True)
             loss = loss_fn(model(x, n), y)
             loss.backward()
             optimizer.step()
         epochs_run += 1
         val_mse = _mse_over(model, cache, val_start, val_end, spec, batch_size,
-                            device=device)
+                            device=device, backend=backend)
         if val_mse < best_mse - 1e-12:
             best_mse = val_mse
             best_state = {k: v.detach().clone() for k, v in
@@ -575,7 +661,7 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
         "best_validation_mse": float(best_mse),
         "final_validation_mse": float(
             _mse_over(model, cache, val_start, val_end, spec, batch_size,
-                      device=device)),
+                      device=device, backend=backend)),
         "learning_rate": _LEARNING_RATE,
         "optimizer": "adam",
         "loss": "mse_forward_return",
@@ -585,8 +671,27 @@ def fit_v2_model(cache: V2Cache, train, validation, spec: dict, *,
         "patience": patience,
         "early_stopped": bool(stale and patience is not None
                               and stale >= patience and epochs_run < epochs),
+        # --- input-path proof (PERF-1F): WHICH backend produced these
+        # updates, under WHICH numeric semantics, with WHICH bound stats ---
+        "input_backend": backend,
+        "numeric_semantic_version": NUMERIC_SEMANTIC_VERSION,
+        "numeric_normalization": _cache_normalization_proof(cache, backend),
     }
     return model, info
+
+
+def _cache_normalization_proof(cache, backend):
+    """The numeric-normalization provenance record bound into the RUN proof.
+
+    Legacy: the stats fitted lazily on the ELIGIBLE TRAIN rows of this cache.
+    Array: the stats record sealed into the cache manifest at build time
+    (already verified against the source by the cache-trust check). ``None``
+    for the EMA-free arm (nothing to normalize)."""
+    if backend == INPUT_BACKEND_ARRAY:
+        prov = (getattr(cache, "manifest", None) or {}).get("provenance") or {}
+        return prov.get("numeric_normalization")
+    stats = cache.numeric_zscore_stats()
+    return stats.to_manifest() if stats is not None else None
 
 
 def v2_metrics(points) -> dict:
@@ -606,21 +711,33 @@ def v2_metrics(points) -> dict:
     }
 
 
-def v2_evaluate(model, cache: V2Cache, validation, spec: dict, *,
-                batch_size: int = DEFAULT_BATCH_SIZE, device="cpu") -> list:
+def v2_evaluate(model, cache, validation, spec: dict, *,
+                batch_size: int = DEFAULT_BATCH_SIZE, device="cpu",
+                backend=INPUT_BACKEND_LEGACY) -> list:
     """Score each validation row (index train_count + j) with the fitted model,
     in mini-batches of at most ``batch_size`` rows (no full-cohort tensor).
 
     Returns the same per-row points list in validation order. Per-row values
-    are moved back to Python floats; the lazy cache renders on CPU while the
-    batch tensors live on ``device``.
+    are moved back to Python floats; the input path follows ``backend``
+    (legacy render / array memmap read) with the SAME corrected semantics.
+    The lazy cache renders on CPU while the batch tensors live on ``device``.
     """
     validate_spec(spec)
+    backend = _require_backend(backend)
     batch_size = _require_batch_size(batch_size)
     device = _resolve_device(device)
     validation = list(validation)
     if not validation:
         raise ValueError("validation split must not be empty")
+    if backend == INPUT_BACKEND_ARRAY:
+        if not _is_array_cache(cache):
+            raise ValueError(
+                "backend='array' requires an opened ArrayCache; refusing a "
+                "silent legacy fallback")
+    elif not _is_legacy_cache(cache):
+        raise ValueError(
+            "backend='legacy' requires a V2Cache; got an incompatible input "
+            "object (refusing mixed/incorrect wiring)")
     start = cache.train_count
     if cache.row_count - start != len(validation):
         raise ValueError("validation split disagrees with the cache split counts")
@@ -628,7 +745,7 @@ def v2_evaluate(model, cache: V2Cache, validation, spec: dict, *,
     for idxs in _chunk_indices(range(start, start + len(validation)), batch_size):
         x, n, y, raw_targets = _batch_tensors(cache, idxs, spec,
                                               with_raw_targets=True,
-                                              device=device)
+                                              device=device, backend=backend)
         with torch.no_grad():
             preds = model(x, n)
         for k in range(len(idxs)):
@@ -641,7 +758,8 @@ def v2_evaluate(model, cache: V2Cache, validation, spec: dict, *,
 
 def build_v2_cnn_report(cohort, spec: dict, *, seed: int, epochs: int,
                         min_history=None, batch_size: int = DEFAULT_BATCH_SIZE,
-                        cache=None, cache_dir=None, device="cpu") -> dict:
+                        cache=None, cache_dir=None, device="cpu",
+                        backend=INPUT_BACKEND_LEGACY) -> dict:
     """Memory-bounded v2 flow -> sealed validation report binding the spec.
 
     ``min_history`` is forwarded to :func:`build_v2_cache` so a multi-arm
@@ -655,22 +773,49 @@ def build_v2_cnn_report(cohort, spec: dict, *, seed: int, epochs: int,
     bounds both the training mini-batches and the evaluation batches. When
     ``cache`` is None the cache is built here (``cache_dir`` then enables the
     optional on-disk render cache).
+
+    ``backend`` selects the input path threaded through fit + epochal
+    validation + final evaluation + this report: ``"legacy"`` (default)
+    consumes a V2Cache (built here when needed), ``"array"`` consumes an
+    ALREADY-OPENED ArrayCache passed via ``cache`` — the report NEVER builds
+    or falls back automatically; a missing/incompatible array cache is an
+    error. The report binds the backend, the numeric semantic version and the
+    normalization-stats provenance as part of the run proof.
     """
     spec = validate_spec(spec)
+    backend = _require_backend(backend)
     batch_size = _require_batch_size(batch_size)
-    if cache is None:
+    if backend == INPUT_BACKEND_ARRAY:
+        if cache is None or not _is_array_cache(cache):
+            raise ValueError(
+                "backend='array' requires a pre-opened ArrayCache passed as "
+                "'cache' (SERIE1_ARRAY_CACHE_ROOT); the report never builds "
+                "or falls back automatically")
+        if input_signature(cache.spec) != input_signature(spec):
+            raise ValueError("array cache spec disagrees with the report spec "
+                             "(wrong recipe)")
+    elif cache is None:
         cache = build_v2_cache(cohort, spec, min_history=min_history,
                                cache_dir=cache_dir)
+    elif not _is_legacy_cache(cache):
+        raise ValueError(
+            "backend='legacy' requires a V2Cache; got an incompatible input "
+            "object (refusing mixed/incorrect wiring)")
     # Fit/evaluate on the ELIGIBLE rows the cache actually holds. Passing the
     # full cohort.training.train here would mismatch the cache's eligibility-
     # filtered counts (decision A drops ineligible rows), so the cache's own
     # eligible row lists are authoritative.
-    model, info = fit_v2_model(cache, cache.train_rows(),
-                               cache.validation_rows(), spec,
+    if _is_array_cache(cache):
+        train_rows = list(range(cache.train_count))     # positional identity
+        val_rows = list(range(cache.train_count, cache.row_count))
+    else:
+        train_rows = cache.train_rows()
+        val_rows = cache.validation_rows()
+    model, info = fit_v2_model(cache, train_rows, val_rows, spec,
                                seed=seed, epochs=epochs, batch_size=batch_size,
-                               device=device)
-    points = v2_evaluate(model, cache, cache.validation_rows(), spec,
-                         batch_size=batch_size, device=device)
+                               device=device, backend=backend)
+    points = v2_evaluate(model, cache, val_rows, spec,
+                         batch_size=batch_size, device=device, backend=backend)
     validation = v2_metrics(points)
     report = {
         "format": _FORMAT,
@@ -678,7 +823,7 @@ def build_v2_cnn_report(cohort, spec: dict, *, seed: int, epochs: int,
         "spec": spec,
         "cohort": {"train": cache.train_count,
                    "validation": cache.row_count - cache.train_count,
-                   "excluded": cache.excluded_count,
+                   "excluded": getattr(cache, "excluded_count", 0),
                    "min_history": (min_history if min_history is not None
                                    else max((int(p) for p in
                                              spec.get("ema_periods", ())),
@@ -689,6 +834,14 @@ def build_v2_cnn_report(cohort, spec: dict, *, seed: int, epochs: int,
         },
         "training": info,
         "validation": validation,
+        # --- PERF-1F input-path proof -------------------------------------
+        "input_path": {
+            "backend": backend,
+            "numeric_semantic_version": NUMERIC_SEMANTIC_VERSION,
+            "numeric_normalization": _cache_normalization_proof(cache, backend),
+            "array_cache_identity": (getattr(cache, "identity", None)
+                                     if _is_array_cache(cache) else None),
+        },
     }
     canonical = json.dumps(
         {"spec_signature": report["spec_signature"], "training": info,

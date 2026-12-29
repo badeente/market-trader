@@ -61,11 +61,22 @@ import torch
 
 from market_trader.cnn_v2 import derive_architecture
 from market_trader.cnn_v2_training import (
-    _causal_history_count, _resolve_device, fit_numeric_zscore, v2_row_input,
+    NUMERIC_SEMANTIC_VERSION, _causal_history_count, _resolve_device,
+    fit_numeric_zscore, v2_row_input,
 )
 from market_trader.image_spec import input_signature, validate_spec
 
 ARRAY_CACHE_FORMAT = "market-trader.v2-array-cache.v1"
+
+# Numeric SEMANTIC VERSION bound into every built cache manifest (PERF-1F).
+# The declared spec ``input_signature`` is IDENTICAL between the raw-EMA era
+# and the corrected train-only-zscore era (the spec field always said
+# "train-only-zscore" even while nothing applied it), so it can NEVER tell a
+# stale raw-EMA payload from a corrected one. A cache therefore carries this
+# explicit version PLUS the fitted TRAIN stats record; opening requires the
+# CURRENT version, and a manifest without it (an old raw-EMA cache) is
+# rejected TECHNICALLY even when its payload checksums reseal perfectly.
+NUMERIC_SEMANTICS_KEY = "numeric_semantic_version"
 
 # Resource bound mirroring the v2 recipe's cohort bound (refuse unbounded
 # caches; a FULL cohort build is a separately commissioned step anyway).
@@ -441,6 +452,13 @@ def build_array_cache(source, spec: dict, output_dir, budget=None, *,
         manifest = {
             "format": ARRAY_CACHE_FORMAT,
             "status": "complete",
+            # PERF-1F: explicit numeric SEMANTIC VERSION. The declared spec
+            # input_signature is IDENTICAL between the raw-EMA era and the
+            # corrected z-score era, so this field (plus the bound TRAIN
+            # stats below) is what lets a reader DISTINGUISH a stale raw-EMA
+            # payload from a corrected one. Opening requires the CURRENT
+            # version; manifests without it are rejected fail-closed.
+            NUMERIC_SEMANTICS_KEY: NUMERIC_SEMANTIC_VERSION,
             "spec": spec,
             "spec_signature": input_signature(spec),
             "architecture": {
@@ -594,6 +612,25 @@ def open_array_cache(path, expected_identity) -> "ArrayCache":
             "requested identity disagrees with the cache manifest "
             "(wrong data/recipe/order for this shape)")
 
+    # -- PERF-1F numeric SEMANTIC VERSION gate --------------------------------
+    # Checked AFTER the identity reseal ON PURPOSE: an old raw-EMA manifest
+    # can reseal perfectly (its payload checksums were self-consistent when
+    # built) — checksum consistency says NOTHING about WHICH numeric semantics
+    # produced the payload. The declared spec input_signature is identical
+    # between the raw-EMA and corrected eras, so only this explicit version
+    # field distinguishes them. A manifest without the CURRENT version (i.e.
+    # every pre-correction raw-EMA cache) is REJECTED TECHNICALLY here, even
+    # though no byte of it is corrupt.
+    declared_semver = manifest.get(NUMERIC_SEMANTICS_KEY)
+    if declared_semver != NUMERIC_SEMANTIC_VERSION:
+        raise ArrayCacheError(
+            f"cache numeric semantics are STALE: manifest declares "
+            f"{declared_semver!r}, current requirement is "
+            f"{NUMERIC_SEMANTIC_VERSION!r} (train-only z-score of the EMA "
+            f"numeric applied at packaging). Pre-correction raw-EMA payloads "
+            f"are refused even when their checksums reseal consistently — "
+            f"rebuild the array cache from the verified source.")
+
     spec = validate_spec(manifest["spec"])
     arch = derive_architecture(spec)
     channels, height, width = arch["input_shape"]
@@ -679,6 +716,149 @@ def open_array_cache(path, expected_identity) -> "ArrayCache":
 
 
 # ---------------------------------------------------------------------------
+# PERF-1F non-circular cache-trust verification (against the CURRENT source)
+# ---------------------------------------------------------------------------
+
+def verify_cache_trust(opened, source, spec: dict, *, min_history=None) -> dict:
+    """Verify an OPENED array cache against the CURRENT requirement set —
+    NON-CIRCULARLY.
+
+    ``open_array_cache`` only proves a cache is INTERNALLY consistent (its
+    own identity reseals over its own contents, payload checksums match its
+    own declarations). Trust additionally requires that the cache reflects
+    TODAY's expectation, derived INDEPENDENTLY from the verified source
+    bundle — never echoed back from the manifest under test:
+
+    * the SAME eligible rows in the SAME order (eligibility recomputed here
+      from the source candles; every position's decision time AND raw target
+      bits compared),
+    * the SAME split counts / exclusion count / shared min_history,
+    * the SAME spec (input_signature),
+    * the CURRENT numeric SEMANTIC VERSION, AND
+    * z-score stats RE-FITTED here over the source's ELIGIBLE TRAIN rows and
+      compared BIT-EXACTLY (float.hex) against the stats record sealed into
+      the manifest — proving the payload's numeric was produced by exactly
+      these TRAIN stats (validation rows contribute nothing: the re-fit uses
+      ``rows[:train_count]`` ONLY, mirroring the build-time contract).
+
+    Returns a proof dict ``{"verified": True, "checks": {...}}``. Any
+    disagreement raises :class:`ArrayCacheError` (fail closed; the caller
+    must NOT fall back to another backend silently).
+    """
+    if not hasattr(opened, "manifest") or not hasattr(opened, "row_count"):
+        raise ArrayCacheError("verify_cache_trust: expected an opened "
+                              "ArrayCache")
+    manifest = opened.manifest
+    spec = validate_spec(spec)
+    arch = derive_architecture(spec)
+    numeric_dim = arch["numeric_input_dim"]
+    periods = tuple(int(p) for p in spec.get("ema_periods", ()))
+
+    # -- independent re-derivation from the source --------------------------
+    if min_history is None:
+        min_history = max((int(p) for p in spec.get("ema_periods", ())),
+                          default=0)
+    rows, candles, train_count, excluded = _resolve_source(source, spec,
+                                                           int(min_history))
+    row_count = len(rows)
+    checks = {}
+
+    def _refuse(what, got, want):
+        raise ArrayCacheError(
+            f"cache trust FAILED ({what}): cache says {got!r}, the current "
+            f"source requirement is {want!r} — stale/wrong cache, refusing "
+            f"(no silent fallback)")
+
+    # semantic version (explicit, not derivable from input_signature)
+    if manifest.get(NUMERIC_SEMANTICS_KEY) != NUMERIC_SEMANTIC_VERSION:
+        _refuse("numeric_semantic_version",
+                manifest.get(NUMERIC_SEMANTICS_KEY), NUMERIC_SEMANTIC_VERSION)
+    checks["numeric_semantic_version"] = NUMERIC_SEMANTIC_VERSION
+
+    # spec binding
+    if input_signature(manifest.get("spec") or {}) != input_signature(spec):
+        _refuse("spec input_signature", manifest.get("spec_signature"),
+                input_signature(spec))
+    checks["spec_signature"] = input_signature(spec)
+
+    # splits + eligibility (recomputed from the source candles here)
+    splits = manifest.get("splits") or {}
+    if splits.get("train") != train_count:
+        _refuse("splits.train", splits.get("train"), train_count)
+    if splits.get("validation") != row_count - train_count:
+        _refuse("splits.validation", splits.get("validation"),
+                row_count - train_count)
+    if splits.get("excluded") != excluded:
+        _refuse("splits.excluded", splits.get("excluded"), excluded)
+    if splits.get("total") != row_count:
+        _refuse("splits.total", splits.get("total"), row_count)
+    checks["splits"] = {"train": train_count,
+                        "validation": row_count - train_count,
+                        "excluded": excluded, "total": row_count}
+
+    # row identity + ORDER, position by position (decision time + target bits)
+    row_order = manifest.get("row_order")
+    if not isinstance(row_order, list) or len(row_order) != row_count:
+        _refuse("row_order length",
+                len(row_order) if isinstance(row_order, list) else None,
+                row_count)
+    for i, (entry, row) in enumerate(zip(row_order, rows)):
+        if entry.get("index") != i:
+            _refuse(f"row_order[{i}].index", entry.get("index"), i)
+        if entry.get("split") != ("train" if i < train_count else "validation"):
+            _refuse(f"row_order[{i}].split", entry.get("split"),
+                    "train" if i < train_count else "validation")
+        if entry.get("decision_at") != row.decision_at.isoformat():
+            _refuse(f"row_order[{i}].decision_at", entry.get("decision_at"),
+                    row.decision_at.isoformat())
+        if entry.get("target_hex") != float(row.target_return).hex():
+            _refuse(f"row_order[{i}].target_hex", entry.get("target_hex"),
+                    float(row.target_return).hex())
+    checks["row_order"] = f"{row_count} positions verified (decision_at + " \
+                          f"target bits)"
+
+    # numeric normalization stats: RE-FITTED here over the source's eligible
+    # TRAIN rows ONLY and compared bit-exactly with the sealed record.
+    prov = manifest.get("provenance") or {}
+    sealed = prov.get("numeric_normalization")
+    if numeric_dim:
+        try:
+            refit = fit_numeric_zscore(candles, rows[:train_count], periods,
+                                       spec=spec)
+        except ValueError as exc:
+            raise ArrayCacheError(
+                f"cache trust FAILED (numeric z-score re-fit against the "
+                f"source refused): {exc}") from exc
+        if refit is None:  # unreachable while numeric_dim > 0; fail closed
+            raise ArrayCacheError(
+                "cache trust FAILED (numeric z-score re-fit returned None "
+                "for a numeric-bearing spec)")
+        expected_record = refit.to_manifest()
+        if sealed != expected_record:
+            raise ArrayCacheError(
+                "cache trust FAILED (numeric_normalization): the stats sealed "
+                "into the manifest do NOT bit-match the stats re-fitted over "
+                "the CURRENT source's eligible TRAIN rows — wrong data, wrong "
+                "order, or wrong/mismatched stats; refusing (no silent "
+                "fallback)")
+        checks["numeric_normalization"] = {
+            "mode": expected_record["mode"],
+            "statistic": expected_record["statistic"],
+            "fit_rows": expected_record["fit_rows"],
+            "periods": list(expected_record["stats"][j]["period"]
+                            for j in range(len(periods))),
+            "bit_exact_vs_refit": True,
+        }
+    else:
+        if sealed is not None:
+            _refuse("provenance.numeric_normalization (EMA-free arm)",
+                    "present", None)
+        checks["numeric_normalization"] = None
+
+    return {"verified": True, "checks": checks}
+
+
+# ---------------------------------------------------------------------------
 # Read-only cache view
 # ---------------------------------------------------------------------------
 
@@ -760,19 +940,36 @@ class ArrayCache:
         targets, raw Python-float labels retained). Identical inputs give
         bit-identical outputs to ``cnn_v2_training._batch_tensors`` /
         ``performance_probe.build_batch`` (contract: exact equality for the
-        unchanged CPU conversion, not a loose tolerance)."""
+        unchanged CPU conversion, not a loose tolerance).
+
+        PERF-1G-R3 (device-side image conversion ORDER): for NON-CPU devices
+        the RAW uint8 payload is transferred FIRST and the float32 cast +
+        ``/255`` happen ON THE DEVICE — the order the G-R2 real-GPU diagnosis
+        proved BIT-IDENTICAL to the legacy device-side op (mode
+        ``array_transfer_then_device_div`` == ``legacy_device_div``, pairwise
+        max_abs_error 0.0). The previous order (cast+/255 on CPU, THEN
+        transfer) differed from legacy by exactly one float32 ulp
+        (5.96e-08) and broke the exact parity gate on GPU. Raw cache bytes,
+        the /255 scale value, the float32 dtype, per-batch transfers,
+        numerics/targets and all semantics are UNCHANGED."""
         device = _resolve_device(device)
         numeric_dim = self._arch["numeric_input_dim"]
         chosen = self._validate_indices(indices)
         position = np.asarray(chosen, dtype=np.intp)
 
         # Legacy-exact conversion steps, applied to contiguous array slices:
-        # uint8 RGB CHW -> float32 -> /255.0 (same per-value ops as
-        # torch.tensor(image_flat, dtype=torch.float32).div_(255.0));
+        # uint8 RGB CHW -> (transfer RAW uint8 first for non-cpu devices) ->
+        # float32 -> /255.0 ON the target device (same per-value ops as
+        # torch.tensor(image_flat, dtype=torch.float32, device=device)
+        # .div_(255.0)); on cpu this is the identical pre-existing order.
         # numerics/targets keep the legacy float64 -> float32 rounding via
         # torch.as_tensor(raw floats, dtype=torch.float32).
         images_u8 = torch.from_numpy(np.asarray(self._images[position]))
-        images = images_u8.to(torch.float32).div_(255.0)
+        if str(device) != "cpu":
+            # RAW uint8 first; cast + /255 happen on the device (G-R2 proof).
+            images = images_u8.to(device).to(torch.float32).div_(255.0)
+        else:
+            images = images_u8.to(torch.float32).div_(255.0)
         if numeric_dim:
             if self._numeric is None:
                 raise ArrayCacheError("numeric payload missing for an EMA "
@@ -785,7 +982,8 @@ class ArrayCache:
         raw_targets = [float(value) for value in targets_f64]
         targets = torch.as_tensor(raw_targets, dtype=torch.float32)
         if str(device) != "cpu":
-            images = images.to(device)
+            # images already live ON the device (RAW uint8 was transferred
+            # first above — PERF-1G-R3); only numerics/targets need moving.
             if numerics is not None:
                 numerics = numerics.to(device)
             targets = targets.to(device)

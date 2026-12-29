@@ -22,6 +22,15 @@ from measured pieces (parity makes the compute transfer exact). Bounded
 epochs (default 2); fail-closed; read-only on all caches; no 2025 data; no
 commit/push.
 
+PERF-1E additions (format v2): SETUP costs (source verification/eligibility,
+cache open/verify, train-only normalization-stats fit DIAGNOSTIC) are timed
+and reported in their OWN section — they never disappear into an alleged
+warm-epoch time. The derived whole-epoch number stays explicitly a
+PROJECTION (it mixes fit + extra final evaluations + division by epoch
+count); it is NOT a measured training speedup. A bounded diagnostic profile
+of ``fit_numeric_zscore`` (subset only; stats discarded, never training
+stats) is reported when the arm has EMA periods.
+
 Usage (ap3 torch venv, repo root):
   PYTHONPATH=src <ap3>/bin/python scripts/serie1_whole_epoch_ab.py \
       --source-run <serie1-run-dir> --array-cache-dir <arm-cache-dir> \
@@ -46,7 +55,9 @@ from market_trader.cnn_v2_training import (
 )
 from market_trader.v2_array_cache import open_array_cache
 
-REPORT_FORMAT = "market-trader.serie1-whole-epoch-ab.v1"
+REPORT_FORMAT = "market-trader.serie1-whole-epoch-ab.v2"
+# v1 reports on disk keep their format and are NEVER rewritten; this v2
+# format adds the separate setup section + z-score diagnostic profile.
 
 
 def _median(values):
@@ -93,6 +104,8 @@ def main(argv=None) -> int:
         pass
 
     # ---- source + eligible cohort (shared by both paths) -------------------
+    setup_phases = {}
+    t_setup = time.monotonic()
     source = probe.load_source_bundle(args.source_run, args.arm)
     spec = probe.ARMS[args.arm]
     min_history = max(max((int(p) for p in spec.get("ema_periods", ())),
@@ -106,17 +119,58 @@ def main(argv=None) -> int:
     eligible_train = eligible(source.train)
     eligible_val = eligible(source.validation)
     total = len(eligible_train) + len(eligible_val)
+    setup_phases["source_verification_and_eligibility"] = {
+        "seconds": round(time.monotonic() - t_setup, 6),
+        "method": "verified source-run load (sha256 identities) + independent "
+                  "eligibility recount/filter over the full cohort",
+    }
     print(f"[we] arm={args.arm} cohort train={len(eligible_train)} "
           f"validation={len(eligible_val)} total={total}", flush=True)
 
+    # ---- BOUNDED DIAGNOSTIC: fit_numeric_zscore cost (PERF-1E) ------------
+    # Subset only; the diagnostic stats are DISCARDED inside the profiler and
+    # must NEVER be used as full training statistics. If the linear
+    # extrapolation looks untenable the verdict says STOP — this script never
+    # starts a blind full-cohort fit because of a diagnostic.
+    zscore_profile = None
+    periods = tuple(int(p) for p in spec.get("ema_periods", ()))
+    if periods and eligible_train:
+        t_setup = time.monotonic()
+        try:
+            zscore_profile = probe.profile_fit_numeric_zscore(
+                source.candles, eligible_train, periods, spec=spec)
+        except ValueError as exc:
+            zscore_profile = {"applicable": False,
+                              "reason": f"diagnostic fit refused: {exc}"}
+        zscore_profile["phase_wall_seconds"] = round(
+            time.monotonic() - t_setup, 6)
+        setup_phases["normalization_stats_fit_diagnostic"] = {
+            "seconds": zscore_profile["phase_wall_seconds"],
+            "method": "BOUNDED diagnostic subset fit; stats DISCARDED, never "
+                      "training stats",
+            "diagnostic_only": True,
+        }
+        print(f"[we] z-score diagnostic (bounded): "
+              f"{zscore_profile.get('subset_rows', '?')} rows, "
+              f"extrapolated full fit ~"
+              f"{zscore_profile.get('extrapolated_full_fit_seconds_linear', float('nan')):.1f}s "
+              f"-> verdict: {zscore_profile.get('verdict') or zscore_profile.get('reason')}",
+              flush=True)
+
     # ---- LEGACY cache (historical render cache, READ-ONLY) -----------------
+    t_setup = time.monotonic()
     cache_dir = Path(args.source_run) / "render-cache" / args.arm
     legacy = V2Cache(eligible_train + eligible_val, source.candles, spec,
                      train_count=len(eligible_train), cache_dir=str(cache_dir),
                      cache_key=_cohort_fingerprint(source.candles))
     adapter = probe.ReadOnlyRenderCache(legacy)
+    setup_phases["legacy_cache_open"] = {
+        "seconds": round(time.monotonic() - t_setup, 6),
+        "method": "historical render-cache view construction (read-only)",
+    }
 
     # ---- ARRAY cache (built in Schritt 2; open read-only by identity) ------
+    t_setup = time.monotonic()
     manifest = json.loads((Path(args.array_cache_dir) / "manifest.json")
                           .read_text(encoding="utf-8"))
     identity = manifest["identity"]
@@ -125,6 +179,10 @@ def main(argv=None) -> int:
         print(f"[we] array cache row_count {array_cache.row_count} != cohort "
               f"{total}; refusing (stale/mismatched cache)", file=sys.stderr)
         return 1
+    setup_phases["array_cache_open_and_verify"] = {
+        "seconds": round(time.monotonic() - t_setup, 6),
+        "method": "read-only open by manifest identity + row-count verify",
+    }
 
     bs = args.batch_size
     all_positions = list(range(total))
@@ -179,11 +237,22 @@ def main(argv=None) -> int:
                    "total": total},
         "batch_size": bs,
         "fit_epochs": args.epochs,
+        # PERF-1E: setup costs get their OWN section — counted against the
+        # total budget but NEVER folded into an alleged warm-epoch time.
+        "setup": {
+            "phases": setup_phases,
+            "total_seconds": round(sum(p["seconds"]
+                                       for p in setup_phases.values()), 6),
+            "note": "setup phases are reported separately from measured "
+                    "input/fit times; they stay inside the hard total budget",
+        },
+        "diagnostics": {"fit_numeric_zscore_profile": zscore_profile},
         "measured": {
             "legacy_input_pass_seconds": round(i_legacy, 4),
             "array_input_pass_seconds": round(i_array, 6),
             "input_pass_speedup": round(i_legacy / i_array, 1) if i_array else None,
-            "real_legacy_epoch_seconds": round(legacy_epoch, 4),
+            "real_legacy_fit_plus_eval_wall_seconds": round(fit_total, 4),
+            "real_legacy_wall_per_epoch_projected": round(legacy_epoch, 4),
             "validation_mse": metrics["validation_mse"],
             "zero_return_mse": metrics["zero_return_mse"],
         },
@@ -194,14 +263,22 @@ def main(argv=None) -> int:
             "basis": ("parity-proven identical batches => identical compute; "
                       "array_epoch = measured array input + measured compute; "
                       "PROJECTED from measured pieces, not a full array fit"),
+            "over_claim_guard": ("the ~2.1x-style whole-epoch figure is a "
+                                 "PROJECTION: it mixes the bounded fit, extra "
+                                 "final evaluations and division by epoch "
+                                 "count (CPU context, parity-derived); it is "
+                                 "NOT a measured training speedup. Do not "
+                                 "quote it as measured hardware time."),
         },
         "note": ("real bounded legacy fit+eval measured; array whole-epoch "
-                 "derived via exact batch-parity (no separate array trainer)"),
+                 "derived via exact batch-parity (no separate array trainer); "
+                 "setup costs reported separately (PERF-1E, format v2)"),
     }
     (out / "whole_epoch_ab.json").write_text(json.dumps(report, indent=2) + "\n",
                                              encoding="utf-8")
-    print(f"[we] DERIVED whole-epoch: legacy={legacy_epoch:.2f}s "
-          f"array(projected)={array_epoch:.4f}s  ->  SPEEDUP ~{speedup:.1f}x"
+    print(f"[we] DERIVED whole-epoch (PROJECTED, not measured training "
+          f"speedup): legacy_wall/epoch={legacy_epoch:.2f}s "
+          f"array(projected)={array_epoch:.4f}s -> ~{speedup:.1f}x"
           if speedup else "[we] speedup n/a", flush=True)
     print(f"[we] report -> {out / 'whole_epoch_ab.json'}", flush=True)
     return 0

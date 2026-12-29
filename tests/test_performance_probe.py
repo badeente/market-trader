@@ -554,11 +554,12 @@ def test_report_has_all_contract_sections_and_separates_measured_projected():
     report = _report_shell()
     report["measured"] = {"kind": "synthetic-fixture", "values": {"x": 1}}
     probe.seal_report(report, status="completed", exit_code=0, reason=None)
-    assert report["format"] == "market-trader.serie1-performance.v1"
+    assert report["format"] == probe.REPORT_FORMAT
     for key in ("status", "exit_code", "started_utc", "finished_utc",
                 "provenance", "environment", "budget", "counts", "timings",
                 "io_counters", "resources", "measured", "projected",
-                "bottlenecks", "cohort_discrepancy", "gpu_evidence"):
+                "bottlenecks", "cohort_discrepancy", "gpu_evidence",
+                "setup", "diagnostics"):
         assert key in report, key
     assert report["measured"] is not None
     # 'measured' vs 'projected' stay EXPLICITLY separate sections.
@@ -637,12 +638,12 @@ def test_synthetic_probe_run_produces_sealed_report(tmp_path):
         warm_cache_provider=lambda: hist_cache,
         output_root=tmp_path)
     assert report["status"] == "completed"
-    assert report["format"] == "market-trader.serie1-performance.v1"
+    assert report["format"] == probe.REPORT_FORMAT
     assert report["counts"]["measured_examples"] == 4
     assert report["cohort_discrepancy"]["agrees"] is False
     assert report["cohort_discrepancy"]["delta_train"] == -3
     payload = json.loads((out / "performance.json").read_text())
-    assert payload["format"] == "market-trader.serie1-performance.v1"
+    assert payload["format"] == probe.REPORT_FORMAT
     assert payload["status"] == "completed"
     assert report["timings"]["end_to_end_seconds"] > 0.0
     assert report["resources"]["peak_rss_mib"] >= 0.0

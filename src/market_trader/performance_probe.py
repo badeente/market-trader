@@ -8,7 +8,13 @@ resource budget. Acceleration must NOT change the research question or the
 consumed data; this tool therefore only READS existing artifacts and writes
 exclusively into a NEW private output directory.
 
-Report format: ``market-trader.serie1-performance.v1`` (see :func:`init_report`).
+PERF-1E measurement-tool fixes (2026-12): real GPU-event timing with boundary
+synchronization, genuine GPU-evidence collection so `completed` is reachable
+WITH proof yet fail-closed without it, setup costs reported in their own
+section, and a bounded diagnostic profiler for ``fit_numeric_zscore``.
+
+Report format: ``market-trader.serie1-performance.v2`` (see :func:`init_report`;
+v1 reports stay valid on disk and are never rewritten — the format is versioned).
 
 Safety properties enforced here:
 
@@ -17,6 +23,12 @@ Safety properties enforced here:
 * a requested-but-unavailable GPU ERRORs at :func:`resolve_device` — it is
   never silently downgraded to CPU, and a missing GPU measurement is never
   reported as a zero-second success (:func:`seal_report`);
+* GPU evidence is COLLECTED FROM REAL EXECUTION (:func:`collect_gpu_evidence`:
+  device/runtime identity, event-timed operation count, OWN peak allocated vs
+  reserved memory with the torch-allocator scope named) — mocked events,
+  ``cuda_available=True`` or a skipped run are never accepted as proof, and a
+  cuda request without complete evidence seals `failed` with a NON-ZERO exit
+  code;
 * the warm path uses a STRICTLY read-only legacy adapter (:class:
   ``ReadOnlyRenderCache``): on cache miss or invalid entry it ABORTS and
   never runs ``V2Cache.row``'s writing render-fallback against the
@@ -53,13 +65,27 @@ from market_trader.cnn_v2 import derive_architecture
 from market_trader.cnn_v2_model import CnnV2Model
 from market_trader.cnn_v2_training import (
     V2Cache, _causal_history_count, _chunk_indices, _cohort_fingerprint,
-    v2_row_input,
+    fit_numeric_zscore, v2_row_input,
 )
 from market_trader.chart_images_v2 import _consumed, render_candles
 from market_trader.image_pixels_v2 import _decode, tensor_values
 from market_trader.image_spec import input_signature, validate_spec
 
-REPORT_FORMAT = "market-trader.serie1-performance.v1"
+REPORT_FORMAT = "market-trader.serie1-performance.v2"
+# Historical format identifiers — earlier reports on disk keep THEIR format
+# and are never rewritten; new reports carry the versioned format above.
+SUPERSEDED_REPORT_FORMATS = ("market-trader.serie1-performance.v1",)
+
+# Documented, stable exit code for a cuda request sealed WITHOUT genuine GPU
+# evidence (fail-closed; never 0, never a silent CPU fallback).
+EXIT_CODE_MISSING_GPU_EVIDENCE = 4
+
+# Bounded diagnostic subset for the fit_numeric_zscore cost profile (PERF-1E):
+# diagnostics measure COST only; their stats are discarded and must NEVER be
+# used as full training statistics in real runs or caches.
+DEFAULT_DIAGNOSTIC_SUBSET_ROWS = 32
+MAX_DIAGNOSTIC_SUBSET_ROWS = 256
+DEFAULT_ZSCORE_STOP_THRESHOLD_SECONDS = 900.0
 
 # Arm specs mirrored EXACTLY from scripts/serie1_ablation.py (_spec base).
 # Read-only duplication: the runner owns the semantics; this module must not
@@ -214,6 +240,68 @@ def resolve_device(request: ProbeRequest) -> torch.device:
             "refusing to silently fall back to CPU (a skipped/absent GPU is "
             "never a measurement)")
     return torch.device("cuda")
+
+
+# ---------------------------------------------------------------------------
+# PERF-1E timing correctness: monotonic CPU walltime + REAL GPU-event timing
+# ---------------------------------------------------------------------------
+
+def sync_device(device):
+    """Synchronize at a MEASUREMENT BOUNDARY only.
+
+    On CUDA/ROCm this drains the device queue so a reported span includes the
+    tail of the GPU's OWN work. It is NEVER called per-row inside the
+    production path — only around measurement boundaries (span enter/exit,
+    warmup completion, end-to-end close).
+    """
+    dev = torch.device(device) if isinstance(device, str) else device
+    if dev.type == "cuda":
+        torch.cuda.synchronize(dev)
+
+
+class SpanTimer:
+    """Walltime span with the correct clock for the resolved device.
+
+    * CPU: ``time.monotonic`` — strictly monotonic, never wall-clock jumps.
+    * CUDA/ROCm: a pair of real ``torch.cuda.Event`` objects recorded around
+      the span PLUS ``torch.cuda.synchronize`` at the span boundary, so the
+      elapsed milliseconds include the tail of the GPU's own queued work.
+      Events are created per SPAN (measurement boundary), not per row.
+
+    Used as a context manager; ``span.seconds`` is available after exit.
+    """
+
+    def __init__(self, device):
+        self._device = torch.device(device) if isinstance(device, str) else device
+        self._gpu = self._device.type == "cuda"
+        self.seconds = 0.0  # filled by __exit__; only read AFTER the span ends
+        self._start_event = None
+        self._end_event = None
+        self._t0 = None
+        if self._gpu:
+            self._start_event = torch.cuda.Event(enable_timing=True)
+            self._end_event = torch.cuda.Event(enable_timing=True)
+            self._start_event.record()
+        self._t0 = time.monotonic()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._gpu:
+            self._end_event.record()
+            # Boundary synchronization: the span ends only after the GPU's
+            # own work up to the end event has completed.
+            torch.cuda.synchronize(self._device)
+            self.seconds = self._start_event.elapsed_time(self._end_event) / 1000.0
+        else:
+            self.seconds = time.monotonic() - self._t0
+        return False
+
+    @property
+    def timing_method(self) -> str:
+        return ("cuda_events_with_boundary_synchronize" if self._gpu
+                else "time.monotonic (strictly monotonic CPU walltime)")
 
 
 # ---------------------------------------------------------------------------
@@ -416,29 +504,52 @@ def measure_warm(cache: V2Cache, indices, spec: dict, *, batch_size: int,
     """WARM measurement: historical cache read -> deserialize -> CPU batch ->
     host-to-device -> (optional frozen-model forward) -> result. STRICTLY
     read-only: the adapter aborts on any miss; nothing is ever written back.
+
+    PERF-1E timing: every span uses :class:`SpanTimer` — monotonic CPU
+    walltime on CPU, real CUDA events + boundary synchronization on
+    GPU/ROCm (no per-row synchronizations). Inference runs under
+    ``torch.no_grad()`` and is reported SEPARATELY from any forward/backward
+    /optimizer cost; when NO model is supplied the forward component is
+    marked NOT-APPLICABLE instead of being reported as a near-zero second.
     """
     device = torch.device(device) if isinstance(device, str) else device
     adapter = ReadOnlyRenderCache(cache)
     partitions = partition_batches(indices, batch_size)
     latencies = []
-    t_read = t_batch = t_forward = 0.0
+    t_read = t_batch = 0.0
+    t_forward = None  # None == not applicable (no model supplied)
     predictions = []
-    started = time.perf_counter()
+    timing_methods = set()
+    timed_operations = 0
+    measured_object_devices = set()
+    started = time.monotonic()
     for idxs in partitions:
-        t0 = time.perf_counter()
-        triples = [adapter.get(i) for i in idxs]
-        t1 = time.perf_counter()
-        images, numerics, targets, raw = build_batch(triples, spec, device)
-        t2 = time.perf_counter()
+        t_b0 = time.monotonic()
+        with SpanTimer(device) as span:
+            triples = [adapter.get(i) for i in idxs]
+        t_read += span.seconds
+        timing_methods.add(span.timing_method)
+        timed_operations += 1
+        with SpanTimer(device) as span:
+            images, numerics, targets, raw = build_batch(triples, spec, device)
+        t_batch += span.seconds
+        timing_methods.add(span.timing_method)
+        timed_operations += 1
+        measured_object_devices.add(str(images.device))
+        measured_object_devices.add(str(targets.device))
+        if numerics is not None:
+            measured_object_devices.add(str(numerics.device))
         if model is not None:
-            with torch.no_grad():
-                predictions.append(model(images, numerics))
-        t3 = time.perf_counter()
-        t_read += t1 - t0
-        t_batch += t2 - t1
-        t_forward += t3 - t2
-        latencies.append(t3 - t0)
-    end_to_end = time.perf_counter() - started
+            with SpanTimer(device) as span:
+                with torch.no_grad():
+                    predictions.append(model(images, numerics))
+            t_forward = (t_forward or 0.0) + span.seconds
+            timing_methods.add(span.timing_method)
+            timed_operations += 1
+        sync_device(device)  # measurement boundary: include the device tail
+        latencies.append(time.monotonic() - t_b0)
+    sync_device(device)  # boundary: end-to-end includes the GPU's own tail
+    end_to_end = time.monotonic() - started
     return {
         "mode": "warm",
         "kind": "warm_pipeline_read_only",
@@ -453,15 +564,25 @@ def measure_warm(cache: V2Cache, indices, spec: dict, *, batch_size: int,
         "batch_latencies_seconds": latencies,
         "component_seconds": {
             "cache_read_deserialize": {"total_seconds": t_read,
-                                       "method": "perf_counter around strict "
+                                       "method": "SpanTimer around strict "
                                        "read-only pickle read+validate per batch"},
             "batch_assembly": {"total_seconds": t_batch,
-                               "method": "perf_counter around legacy-exact "
-                               "tensor conversion/div_(255)/device placement"},
-            "frozen_forward": {"total_seconds": t_forward,
-                               "method": "perf_counter around no_grad forward "
-                               "(0.0 when no model supplied)"},
+                               "method": "SpanTimer around legacy-exact tensor "
+                               "conversion/div_(255)/device placement"},
+            "frozen_forward_inference": {
+                "total_seconds": t_forward,
+                "applicable": model is not None,
+                "method": ("SpanTimer + torch.no_grad around the frozen-model "
+                           "forward" if model is not None else
+                           "NOT-APPLICABLE: no model supplied; forward time is "
+                           "NEVER reported as a near-zero second of negligible "
+                           "model cost"),
+            },
         },
+        "timing_methods": sorted(timing_methods),
+        "inference_context": "torch.no_grad()" if model is not None else None,
+        "timed_operations": timed_operations,
+        "measured_object_devices": sorted(measured_object_devices),
         "end_to_end_seconds": end_to_end,
         "prediction_count": len(predictions),
         "sample_indices": list(indices),
@@ -596,7 +717,10 @@ def measure_compute_only(model: CnnV2Model, batches, *, repeats: int,
     """COMPUTE-ONLY: repeatedly evaluate PRE-BUILT identical batches with the
     same FROZEN model state. NO optimizer step ever runs — this is an
     inference LOWER BOUND, not a full training-epoch time. Warmup batches are
-    executed but excluded from every measured counter.
+    executed AND SYNCHRONIZED to completion BEFORE any measured span starts,
+    and are excluded from every measured counter. Per-batch spans use real
+    CUDA events + boundary synchronization on GPU/ROCm; CPU uses monotonic
+    walltime. No per-row synchronizations are added anywhere.
     """
     batches = list(batches)
     if not batches:
@@ -604,29 +728,40 @@ def measure_compute_only(model: CnnV2Model, batches, *, repeats: int,
     batch_sizes = [int(b[0].shape[0]) for b in batches]
     if len(set(batch_sizes)) != 1:
         raise ProbeError("compute-only requires identical batch sizes")
+    device = batches[0][0].device
     before = _state_checksum(model)
     for _ in range(int(warmup_batches)):
         for images, numerics, _targets, _raw in batches:
             model(images, numerics)
+    # Warmup COMPLETE (device drained) before the first measured span:
+    sync_device(device)
     latencies = []
-    started = time.perf_counter()
+    timing_methods = set()
+    started = time.monotonic()
     for _ in range(int(repeats)):
         for images, numerics, _targets, _raw in batches:
-            t0 = time.perf_counter()
-            model(images, numerics)
-            latencies.append(time.perf_counter() - t0)
-    end_to_end = time.perf_counter() - started
+            with SpanTimer(device) as span:
+                model(images, numerics)
+            latencies.append(span.seconds)
+            timing_methods.add(span.timing_method)
+    sync_device(device)  # boundary: end-to-end includes the GPU's own tail
+    end_to_end = time.monotonic() - started
     if _state_checksum(model) != before:
         raise ProbeError("compute-only model state changed; it must stay frozen")
     return {
         "mode": "compute-only",
         "kind": "inference_lower_bound",
         "is_training_step": False,
+        "inference_context": "torch.no_grad()",
         "counters": phase_counters(batch_size=batch_sizes[0],
                                    partitions_per_repeat=len(batches),
                                    warmup_batches=warmup_batches,
                                    repeats=repeats),
         "batch_latencies_seconds": latencies,
+        "timing_methods": sorted(timing_methods),
+        "timed_operations": len(latencies),
+        "measured_object_devices": sorted({str(b[0].device) for b in batches}
+                                          | {str(next(model.parameters()).device)}),
         "end_to_end_seconds": end_to_end,
         "model_state_unchanged": True,
     }
@@ -802,7 +937,208 @@ def verify_source_artifact(path, *, max_bytes: int) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Versioned report: market-trader.serie1-performance.v1
+# PERF-1E genuine GPU evidence (fixes the prior GPU-evidence gap): collected
+# FROM REAL EXECUTION on a real GPU, validated fail-closed. Mocked events,
+# cuda_available=True, or a skipped run are NEVER accepted as proof.
+# ---------------------------------------------------------------------------
+
+def collect_gpu_evidence(device, *, model=None, tensors=(),
+                         device_strings=(), timed_operations: int = 0) -> dict:
+    """Collect GENUINE GPU evidence from real execution on a real GPU.
+
+    Records: the resolved device + its identity/runtime, the devices of the
+    supplied model parameters and tensors (each must actually BE a cuda
+    device — a CPU sneak-over fails closed), the count of correctly-timed
+    operations (spans measured with real CUDA events + boundary sync), and
+    THIS PROCESS's own peak memory from the torch caching allocator
+    (allocated vs reserved, namespaced scope named explicitly). Foreign
+    processes'/driver-wide VRAM usage is never reported as own consumption.
+
+    Raises :class:`ProbeError` when no CUDA/ROCm device is present — a
+    missing GPU is refused/skipped, NEVER silently replaced by CPU numbers.
+    """
+    dev = torch.device(device) if isinstance(device, str) else device
+    if dev.type != "cuda":
+        raise ProbeError(
+            f"collect_gpu_evidence: a CUDA/ROCm device is required, got {dev}; "
+            "CPU measurements carry NO GPU evidence (never fabricated)")
+    if not torch.cuda.is_available():
+        raise ProbeError(
+            "collect_gpu_evidence: cuda requested but torch.cuda.is_available() "
+            "is False; refusing to collect 'evidence' without a GPU (no silent "
+            "CPU fallback, no mocked proof)")
+    torch.cuda.synchronize(dev)
+    props = torch.cuda.get_device_properties(dev)
+    assignments = []
+    if model is not None:
+        param = next(model.parameters(), None)
+        assignments.append({"object": "model",
+                            "device": str(param.device) if param is not None
+                                      else None})
+    for k, tensor in enumerate(tensors):
+        tensor = torch.as_tensor(tensor) if not isinstance(tensor, torch.Tensor) \
+            else tensor
+        assignments.append({"object": f"tensor[{k}]",
+                            "device": str(tensor.device)})
+    for k, device_string in enumerate(device_strings):
+        # Devices of objects that REALLY existed during the measured phase
+        # (e.g. the model / batch tensors built inside the measurement).
+        assignments.append({"object": f"measured_object[{k}]",
+                            "device": str(device_string)})
+    return {
+        "collected": True,
+        "resolved_device": str(dev),
+        "torch_cuda_available": bool(torch.cuda.is_available()),
+        "device_name": getattr(props, "name", None),
+        "device_total_memory_mib": round(props.total_memory / (1024 * 1024), 1),
+        "runtime": {
+            "torch": torch.__version__,
+            "cuda": getattr(torch.version, "cuda", None),
+            "hip": getattr(torch.version, "hip", None),
+        },
+        "observed_device_assignments": assignments,
+        "event_timed_operations": int(timed_operations),
+        "timing_method": "real torch.cuda.Event pairs with synchronize at "
+                         "measurement boundaries (SpanTimer)",
+        "peak_allocated_mib": round(
+            torch.cuda.max_memory_allocated(dev) / (1024 * 1024), 3),
+        "peak_reserved_mib": round(
+            torch.cuda.max_memory_reserved(dev) / (1024 * 1024), 3),
+        "memory_scope": (
+            "OWN-process torch caching-allocator counters ONLY "
+            "(torch.cuda.max_memory_allocated / max_memory_reserved for the "
+            "resolved device, baseline reset at run start): 'allocated' = "
+            "bytes of live tensors THIS process requested, 'reserved' = "
+            "bytes held by THIS process's allocator cache. Driver-wide VRAM "
+            "or OTHER processes' usage is NOT own consumption and is never "
+            "reported here."),
+    }
+
+
+def validate_gpu_evidence(evidence) -> list:
+    """Fail-closed completeness check of collected GPU evidence. Returns the
+    list of problems; an EMPTY list means genuine, complete proof. Anything
+    mocked, empty, CPU-tainted or missing is rejected."""
+    issues = []
+    if not isinstance(evidence, dict) or not evidence.get("collected"):
+        return ["gpu evidence was never collected from real execution "
+                "(skipped/mocked runs are NOT proof)"]
+    resolved = str(evidence.get("resolved_device", ""))
+    if not resolved.startswith("cuda"):
+        issues.append(f"resolved device is not a cuda device: {resolved!r}")
+    if not evidence.get("torch_cuda_available"):
+        issues.append("torch.cuda.is_available() was False at collection time")
+    ops = evidence.get("event_timed_operations")
+    if isinstance(ops, bool) or not isinstance(ops, int) or ops < 1:
+        issues.append("no correctly-timed GPU operations were measured "
+                      "(event-timed operation count must be >= 1)")
+    for key in ("peak_allocated_mib", "peak_reserved_mib"):
+        value = evidence.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) \
+                or not math.isfinite(float(value)) or float(value) < 0:
+            issues.append(f"{key} missing/non-finite/negative")
+    if not any("peak_" in issue for issue in issues):
+        try:
+            if float(evidence["peak_reserved_mib"]) < \
+                    float(evidence["peak_allocated_mib"]):
+                issues.append("peak_reserved_mib < peak_allocated_mib "
+                              "(allocator counters inconsistent)")
+        except (KeyError, TypeError, ValueError):
+            pass
+    scope = str(evidence.get("memory_scope", "")).lower()
+    if "own" not in scope or "allocator" not in scope:
+        issues.append("memory scope does not name the OWN-process torch "
+                      "allocator measurement scope")
+    for assignment in evidence.get("observed_device_assignments", []):
+        device_str = str(assignment.get("device") or "")
+        if not device_str.startswith("cuda"):
+            issues.append(f"observed object {assignment.get('object')!r} is "
+                          f"not on a cuda device: {device_str!r} (a CPU "
+                          "sneak-over is never GPU proof)")
+    return issues
+
+
+def reset_gpu_peak_baseline(device):
+    """Reset THIS process's allocator peak counters so a later reading
+    reflects the measured phase only (own-process scope)."""
+    dev = torch.device(device) if isinstance(device, str) else device
+    if dev.type == "cuda" and torch.cuda.is_available():
+        torch.cuda.reset_peak_memory_stats(dev)
+
+
+# ---------------------------------------------------------------------------
+# PERF-1E bounded diagnostic profile of fit_numeric_zscore cost.
+# DIAGNOSTIC ONLY: the subset stats are DISCARDED and must NEVER be used as
+# full training statistics in real runs or caches.
+# ---------------------------------------------------------------------------
+
+def profile_fit_numeric_zscore(candles, train_rows, periods, *, spec=None,
+                               subset_size: int = DEFAULT_DIAGNOSTIC_SUBSET_ROWS,
+                               stop_threshold_seconds: float =
+                               DEFAULT_ZSCORE_STOP_THRESHOLD_SECONDS) -> dict:
+    """BOUNDED diagnostic measurement of the ``fit_numeric_zscore`` cost.
+
+    ``fit_numeric_zscore`` calls ``_ema_vector`` once per TRAIN row, and each
+    call recomputes the causal history/EMA from scratch — a plausible setup
+    cost. This profiler runs the REAL fit on at most ``subset_size``
+    deterministic, evenly distributed TRAIN rows (endpoints included),
+    measures monotonic walltime, reports the per-row cost and a LINEAR
+    extrapolation to the full cohort, and states a verdict. If the
+    extrapolation exceeds ``stop_threshold_seconds`` the verdict is to STOP
+    and present the finding — never to blindly start a full-cohort fit.
+
+    The subset's fitted stats are DISCARDED here (``stats_discarded=True``);
+    they are cost diagnostics and must never enter real runs or caches.
+    """
+    if isinstance(subset_size, bool) or not isinstance(subset_size, int) \
+            or subset_size < 1 or subset_size > MAX_DIAGNOSTIC_SUBSET_ROWS:
+        raise ProbeError(
+            f"subset_size: expected an int in [1, {MAX_DIAGNOSTIC_SUBSET_ROWS}], "
+            f"got {subset_size!r}")
+    if not math.isfinite(stop_threshold_seconds) or stop_threshold_seconds <= 0:
+        raise ProbeError("stop_threshold_seconds: positive finite required")
+    periods = tuple(int(p) for p in periods)
+    rows = list(train_rows)
+    if not periods:
+        return {"applicable": False,
+                "reason": "EMA-free arm: nothing to fit, nothing to profile"}
+    if not rows:
+        raise ProbeError("profiling needs a non-empty eligible TRAIN row set")
+    n = min(subset_size, len(rows))
+    ordered = sorted(rows, key=lambda r: r.decision_at)
+    if n == 1:
+        positions = [0]
+    else:
+        positions = [(k * (len(ordered) - 1)) // (n - 1) for k in range(n)]
+    subset = [ordered[p] for p in positions]
+    started = time.monotonic()
+    stats = fit_numeric_zscore(candles, subset, periods, spec=spec)
+    elapsed = time.monotonic() - started
+    del stats  # DISCARDED: diagnostic cost only, never training stats
+    per_row = elapsed / n
+    extrapolated = per_row * len(ordered)
+    tenable = extrapolated <= stop_threshold_seconds
+    return {
+        "applicable": True,
+        "diagnostic_only": True,
+        "stats_discarded": True,
+        "note": "cost diagnostic on a bounded subset; the subset stats are "
+                "discarded and MUST NOT be used as full training statistics "
+                "in real runs or caches",
+        "subset_rows": n,
+        "full_cohort_train_rows": len(ordered),
+        "subset_wall_seconds": elapsed,
+        "seconds_per_train_row": per_row,
+        "extrapolated_full_fit_seconds_linear": extrapolated,
+        "stop_threshold_seconds": stop_threshold_seconds,
+        "verdict": ("tenable_within_threshold_but_still_diagnostic"
+                    if tenable else
+                    "STOP_and_present_finding_do_not_start_blind_full_fit"),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Versioned report: market-trader.serie1-performance.v2
 # ---------------------------------------------------------------------------
 
 @dataclass
@@ -894,6 +1230,17 @@ def init_report(request: ProbeRequest) -> dict:
                    "measured": None},
         "timings": None,
         "io_counters": None,
+        # PERF-1E: setup costs get their OWN section — source verification /
+        # hashes, eligibility, train-only normalization-stats fit, cache
+        # build/open/verify and model construction stay inside the hard total
+        # budget but are NEVER folded into an alleged warm-epoch time.
+        "setup": {
+            "phases": {},
+            "total_seconds": None,
+            "note": "setup phases are measured separately from the warm/"
+                    "measured path; they count against the hard total budget "
+                    "but must not disappear into a warm-epoch time",
+        },
         "resources": {
             "initial_free_memory_mib": mem_available_mib,
             "initial_free_disk_bytes": disk.free,
@@ -909,11 +1256,15 @@ def init_report(request: ProbeRequest) -> dict:
         ], "estimates": {}},
         "bottlenecks": [],
         "cohort_discrepancy": None,
+        "diagnostics": {"fit_numeric_zscore_profile": None},
         "gpu_evidence": {
             "requested_device": request.device,
             "torch_cuda_available": bool(torch.cuda.is_available()),
+            "collected": False,
+            "problems": None,
             "note": ("a skipped/absent GPU measurement is never reported as a "
-                     "zero-second success; skipped is NOT GPU proof"),
+                     "zero-second success; skipped is NOT GPU proof; 'completed' "
+                     "is reachable ONLY with genuine collected evidence"),
         },
     }
 
@@ -968,21 +1319,48 @@ def next_change_decision(ranked: list) -> dict:
 
 
 def seal_report(report: dict, *, status: str, exit_code: int, reason) -> dict:
-    """Seal the report; ENFORCE that a cuda request without GPU evidence can
-    never be sealed 'completed' (no false GPU acceptance, no fake 0.0)."""
+    """Seal the report; ENFORCE that a cuda request can ONLY be sealed
+    'completed' when GENUINE GPU evidence was collected from real execution
+    (no false GPU acceptance, no fake 0.0, no mocked proof). A missing or
+    incomplete proof downgrades to 'failed' with a CONSISTENT NON-ZERO exit
+    code (EXIT_CODE_MISSING_GPU_EVIDENCE), never exit 0 at status=failed."""
     if status not in ("completed", "aborted", "failed", "skipped"):
         raise ProbeError(f"seal_report: unknown status {status!r}")
     ru_maxrss_kib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     if sys.platform == "darwin":  # pragma: no cover - Linux server
         ru_maxrss_kib *= 1024
     report["resources"]["peak_rss_mib"] = round(ru_maxrss_kib / 1024.0, 1)
-    if report["environment"]["device_requested"] == "cuda" \
-            and report["resources"]["gpu_measurement"] != "measured":
-        status = "failed"
-        gpu_note = ("gpu measurement unavailable for the requested cuda "
-                    "device: refusing to accept without GPU evidence "
-                    "(never a zero-second success)")
-        reason = f"{reason}; {gpu_note}" if reason else gpu_note
+    if report["environment"]["device_requested"] == "cuda":
+        evidence = report.get("gpu_evidence") or {}
+        problems = validate_gpu_evidence(evidence)
+        # Cross-check against the LIVE runtime state of THIS process: an
+        # evidence blob claiming real collection while the environment says
+        # no CUDA/ROCm runtime exists is fabricated/mocked -> rejected.
+        if evidence.get("collected") and \
+                not report["environment"].get("cuda_available"):
+            problems.append("evidence claims real collection but this "
+                            "process reports cuda_available=False "
+                            "(fabricated/mocked proof is never accepted)")
+        if report["environment"].get("device_resolved") is None and \
+                evidence.get("collected"):
+            problems.append("no resolved device was recorded for a collected "
+                            "evidence blob (inconsistent report)")
+        evidence["problems"] = problems
+        measured_ok = (report["resources"].get("gpu_measurement") == "measured"
+                       and not problems)
+        if not measured_ok:
+            if status == "completed":
+                status = "failed"
+            gpu_note = ("gpu measurement lacks genuine collected evidence "
+                        f"(problems: {'; '.join(problems) or 'not measured'}): "
+                        "refusing to accept without GPU proof (never a "
+                        "zero-second success; mocked/skipped is NOT proof)")
+            reason = f"{reason}; {gpu_note}" if reason else gpu_note
+            # Consistent NON-ZERO exit code whenever proof is missing:
+            if exit_code == 0:
+                exit_code = EXIT_CODE_MISSING_GPU_EVIDENCE
+            elif exit_code < 0:
+                exit_code = EXIT_CODE_MISSING_GPU_EVIDENCE
     report["status"] = status
     report["exit_code"] = int(exit_code)
     report["reason"] = reason
@@ -1109,12 +1487,29 @@ def run_probe(request: ProbeRequest, *, source_provider=None,
     try:
         device = resolve_device(request)
         report["environment"]["device_resolved"] = str(device)
+        if device.type == "cuda":
+            # OWN-process allocator baseline: later peak readings reflect the
+            # measured phase of THIS process only — never foreign VRAM.
+            reset_gpu_peak_baseline(device)
+        # ---- SETUP PHASES (PERF-1E): timed SEPARATELY from the measured
+        # path; they count against the hard total budget (the supervisor's
+        # wall limit covers the whole child) but never disappear into an
+        # alleged warm-epoch time.
+        setup_phases = report["setup"]["phases"]
+        t_setup_start = time.monotonic()
+        t0 = time.monotonic()
         source = source_provider() if source_provider else \
             load_source_bundle(request.source_run, request.arm)
         report["provenance"]["source_identities"] = source.identities
         spec = ARMS[request.arm]
         if source.spec_signature != input_signature(spec):
             raise ProbeError("source spec signature disagrees with the arm spec")
+        setup_phases["source_verification_and_hashes"] = {
+            "seconds": time.monotonic() - t0,
+            "method": "verified source-run load: artifact identity checks + "
+                      "sha256 digests (verify_source_artifact / storage manifest)",
+        }
+        t0 = time.monotonic()
         min_history = max((int(p) for p in spec.get("ema_periods", ())), default=0)
         min_history = max(min_history, 50)  # shared Serie-1 threshold
         recount = recount_eligibility(source.candles, source.train,
@@ -1125,6 +1520,31 @@ def run_probe(request: ProbeRequest, *, source_provider=None,
                           if _causal_history_count(source.candles, r.decision_at) >= min_history]
         eligible_val = [r for r in sorted(source.validation, key=lambda r: r.decision_at)
                         if _causal_history_count(source.candles, r.decision_at) >= min_history]
+        setup_phases["eligibility_recount_and_filter"] = {
+            "seconds": time.monotonic() - t0,
+            "method": "independent eligibility recount + causal-history filter "
+                      "over the full cohort",
+        }
+        # Bounded DIAGNOSTIC profile of the train-only normalization-stats fit
+        # (cost visibility only; subset stats are discarded inside the
+        # profiler and must NEVER become training stats).
+        t0 = time.monotonic()
+        periods = tuple(int(p) for p in spec.get("ema_periods", ()))
+        try:
+            profile = profile_fit_numeric_zscore(
+                source.candles, eligible_train, periods, spec=spec)
+        except ValueError as exc:
+            profile = {"applicable": False,
+                       "reason": f"diagnostic fit refused (fail-closed): {exc}"}
+        profile["phase_wall_seconds"] = time.monotonic() - t0
+        report["diagnostics"]["fit_numeric_zscore_profile"] = profile
+        setup_phases["normalization_stats_fit_diagnostic"] = {
+            "seconds": profile["phase_wall_seconds"],
+            "method": "BOUNDED diagnostic subset fit of the train-only "
+                      "z-score stats; stats DISCARDED, never training stats "
+                      "(see diagnostics.fit_numeric_zscore_profile)",
+            "diagnostic_only": True,
+        }
         selection = select_sample(eligible_train, eligible_val, request.sample_count)
         report["provenance"]["sample_manifest"] = {
             "selection_rule": selection.rule, "digest": selection.digest,
@@ -1140,8 +1560,14 @@ def run_probe(request: ProbeRequest, *, source_provider=None,
         os.chmod(output_dir, 0o700)
 
         if request.mode == "warm":
+            t0 = time.monotonic()
             cache = warm_cache_provider() if warm_cache_provider else \
                 _warm_cache_for(source, request, eligible_train, eligible_val)
+            setup_phases["cache_open_and_verify"] = {
+                "seconds": time.monotonic() - t0,
+                "method": "historical render-cache view construction + strict "
+                          "read-only adapter validation during the measured read",
+            }
             result = measure_warm(cache, selection.indices, spec,
                                   batch_size=request.batch_size, device=device,
                                   model=None)
@@ -1181,7 +1607,13 @@ def run_probe(request: ProbeRequest, *, source_provider=None,
         else:  # compute-only
             rows = [eligible_train[e["position"]] if e["split"] == "train"
                     else eligible_val[e["position"]] for e in selection.entries]
+            t0 = time.monotonic()
             model = CnnV2Model(spec, seed=request.model_seed).to(device)
+            setup_phases["model_construction"] = {
+                "seconds": time.monotonic() - t0,
+                "method": "CnnV2Model construction + placement on the resolved "
+                          "device (throwaway state; never a checkpoint)",
+            }
             triples = [v2_row_input_equivalent(row, source.candles, spec)
                        for row in rows]
             batches = [build_batch(triples[start:start + request.batch_size],
@@ -1204,6 +1636,28 @@ def run_probe(request: ProbeRequest, *, source_provider=None,
                 "component": "frozen_forward_inference",
                 "seconds": result["end_to_end_seconds"], "share": 1.0}]
         report["measured"] = measured
+        # ---- PERF-1E GPU EVIDENCE ----------------------------------------
+        # Collected ONLY on a resolved cuda device, from the REAL measured
+        # execution (devices actually observed + event-timed operation count +
+        # OWN-process allocator peaks). Anything missing/mocked/CPU-tainted
+        # stays a problem list; seal_report then keeps the run fail-closed
+        # ('failed' + NON-ZERO exit code). 'completed' is reachable exactly
+        # when this evidence is genuine and complete.
+        if device.type == "cuda":
+            try:
+                evidence = collect_gpu_evidence(
+                    device,
+                    device_strings=result.get("measured_object_devices", []),
+                    timed_operations=int(result.get("timed_operations", 0)))
+            except ProbeError as exc:
+                evidence = {"collected": False, "collection_error": str(exc)}
+            report["gpu_evidence"].update(evidence)
+            problems = validate_gpu_evidence(report["gpu_evidence"])
+            report["gpu_evidence"]["problems"] = problems
+            if not problems:
+                report["resources"]["gpu_measurement"] = "measured"
+                report["resources"]["gpu_peak_mib"] = \
+                    evidence.get("peak_allocated_mib")
         if request.mode == "compute-only":
             measured_batches = request.repeats * len(partitions)
             measured_examples = request.repeats * len(selection.indices)
@@ -1258,6 +1712,10 @@ def run_probe(request: ProbeRequest, *, source_provider=None,
         }
         if report["bottlenecks"]:
             report["next_change_decision"] = next_change_decision(report["bottlenecks"])
+        # Setup total (whatever phases completed before an abort stay visible):
+        report["setup"]["total_seconds"] = round(
+            sum(float(p.get("seconds", 0.0))
+                for p in report["setup"]["phases"].values()), 6)
         # Actual output size vs the effective cap.
         out_bytes = sum(p.stat().st_size for p in output_dir.rglob("*") if p.is_file())
         report["resources"]["output_bytes"] = out_bytes
@@ -1274,6 +1732,11 @@ def run_probe(request: ProbeRequest, *, source_provider=None,
         status, reason, exit_code = "failed", str(exc), 2
     except Exception as exc:  # documented technical failure, never a retry
         status, reason, exit_code = "failed", f"{type(exc).__name__}: {exc}", 1
+    # Setup total stays consistent even on abort/failure (phases completed
+    # before the failure remain visible and are summed):
+    report["setup"]["total_seconds"] = round(
+        sum(float(p.get("seconds", 0.0))
+            for p in report["setup"]["phases"].values()), 6)
     seal_report(report, status=status, exit_code=exit_code, reason=reason)
     # Best-effort final write of the sealed report (the pre-seal copy above
     # keeps the audit trail even if sealing itself fails).
