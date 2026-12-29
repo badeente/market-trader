@@ -21,6 +21,10 @@ the Nobara PC (RX 7900 XTX, ROCm) + the Hermes server.
   the GPU the balance differs — see Interpretation.
 - Model **quality is unchanged** (parity ⇒ identical predictions/MSE); the
   reported validation_mse difference is a 2-epoch underfit artifact.
+- **Separate semantic package (Schritt 1, §5):** the EMA numeric dense input is
+  now ACTUALLY train-only z-scored (the spec field
+  `normalization="train-only-zscore"` was always declared but never applied). A
+  NEW semantic version — NOT comparable to the raw-EMA Serie-1.
 
 ## 1. Measurement (PERF-1A/B) — where the time went
 
@@ -104,21 +108,78 @@ Both manifests `complete`; `min_history=50`; regenerated via `v2_row_input`.
 - The 2-epoch validation_mse (4.28e-6 > baseline) merely reflects underfitting
   at 2 epochs — unrelated to the optimization.
 
-## 5. Not done / pending (separate approvals)
+## 5. Semantic correction (Schritt 1, 2026-12-29) — EMA numeric is now ACTUALLY train-only z-scored
 
-- **Semantic package:** the spec says train-only zscore but the EMA numeric is
-  passed raw — a SEPARATE semantic follow-up (new version/proofs), deliberately
-  NOT folded into this throughput work.
+The v2 spec has declared `normalization="train-only-zscore"` since Phase 1 (it
+is part of every arm's `input_signature`), but NO module ever applied it — the
+model consumed RAW price-scale EMA values (~tens of thousands). Schritt 1 makes
+the behavior match the declaration. This is a deliberate SEPARATE semantic
+package (Andreas-approved, "neue Version/Nachweise"), kept out of the throughput
+work above.
+
+**What changed (surgical).** New `fit_numeric_zscore(candles, train_rows,
+periods, *, spec)` + frozen `NumericZScoreStats` in `cnn_v2_training.py`: per
+EMA period, mean and **population std (ddof=0)** are fitted in float64
+(`math.fsum`, deterministic) over the **ELIGIBLE TRAIN rows ONLY** and applied
+with those same TRAIN stats to EVERY row's numeric (train AND validation) at
+packaging time — so validation rows can never influence the stats (**no leakage
+by construction**). Applied at `V2Cache.row` egress + the array-cache rebuild;
+the RAW producers (`numeric_input.ema_features`, `_ema_vector`, `v2_row_input`)
+stay raw by contract. Fails closed: train std == 0, empty eligible-train set, or
+any declared normalization mode other than `"train-only-zscore"` raise instead of
+dividing by zero / silently passing raw values. The EMA-free arm
+(`numeric_input_dim == 0`) is untouched (never fits). Images (/255), targets
+(raw forward returns), eligibility, splits, loss/lr/seeds/batch/order/horizon are
+unchanged. On-disk render caches keep RAW entries, so pre-correction caches stay
+readable and normalize deterministically on read.
+
+**Verification (independent, Parent-Agent).** Scope confined to
+`cnn_v2_training.py`, `v2_array_cache.py`, `test_v2_array_cache.py` (+ new
+`tests/test_v2_numeric_zscore.py`, `tests/fixtures/frozen_boundary_sha256.json`);
+frozen v1 modules + Serie-1 artifacts absent from the diff. In-scope suites:
+**159 passed / 5 skipped, exit 0**. RED-first honored. Frozen boundary enforced
+by a sha256 baseline + permanent canary tests (all 10 Serie-1 cohort artifacts
+byte-identical before/after). Array-cache payloads proven bit-identical to the
+legacy `V2Cache.row` egress (`float.hex`) + stats recorded in the manifest
+provenance. Re-specced test: `test_v2_array_cache::test_multi_ema_numeric_payload_exact`
+(now expects the normalized payload, still bit-exact). Two full-suite failures
+(`test_experiment_jobs::test_bounded_owner_stops_hung…`,
+`test_ap93_worker::test_fixed_controller…`) are **pre-existing/flaky and
+unrelated** (control modules Schritt 1 does not touch; they reproduce on the
+clean tree per a git-stash baseline check).
+
+**Comparability & artifacts (important).**
+
+- This is a **NEW SEMANTIC VERSION** of the v2 numeric input. Corrected runs are
+  **NOT comparable** to the completed raw-EMA Serie-1 results.
+- Previously built **array caches holding raw-EMA numerics are STALE** w.r.t.
+  training semantics and would need rebuilding — a separate commissioned step.
+  (Pickle **render** caches store raw entries and normalize on read, so they
+  remain valid.)
+- Deviation noted: `performance_probe.ReadOnlyRenderCache` still serves the
+  historical RAW pickle entries un-normalized (it measures warm-render-cache
+  read latency — a completed measurement tool, not a training input path); left
+  untouched deliberately. A follow-up decision may be wanted if the probe is
+  reused for training-relevant measurement.
+
+## 6. Not done / pending (separate approvals)
+
 - GPU-context whole-epoch A/B (the real-sweep end-to-end number).
 - Deployment / wiring the array cache into the production sweep runner.
 - The probe GPU-evidence-collection refinement.
+- Rebuilding the full-cohort array caches under the corrected (z-scored) numeric
+  semantics + a corrected control run, when commissioned.
 
-## 6. Reproducibility
+## 7. Reproducibility
 
-- Code: `performance_probe.py`, `serie1_performance_probe.py`,
-  `v2_array_cache.py`, `serie1_ab_benchmark.py`, `serie1_array_cache_build.py`,
-  `serie1_whole_epoch_ab.py` (+ tests `test_performance_probe`,
-  `test_v2_array_cache`, `test_v2_batch_parity`).
+- Throughput code (PERF-1A/B/C): `performance_probe.py`,
+  `serie1_performance_probe.py`, `v2_array_cache.py`, `serie1_ab_benchmark.py`,
+  `serie1_array_cache_build.py`, `serie1_whole_epoch_ab.py` (+ tests
+  `test_performance_probe`, `test_v2_array_cache`, `test_v2_batch_parity`).
+- Semantic correction (Schritt 1, §5): `cnn_v2_training.py`
+  (`fit_numeric_zscore`, `NumericZScoreStats`, `V2Cache.numeric_zscore_stats`) +
+  `v2_array_cache.py` (+ tests `test_v2_numeric_zscore`, fixture
+  `frozen_boundary_sha256.json`; `test_v2_array_cache` re-specced).
 - Artifacts (private, outside git): build reports + `whole_epoch_ab.json` +
   perf-probe reports under `var/market-trader/...`; the array caches live on
   the Nobara PC `/data` (PC shut down after the run).
