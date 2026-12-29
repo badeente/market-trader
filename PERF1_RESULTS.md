@@ -25,6 +25,10 @@ the Nobara PC (RX 7900 XTX, ROCm) + the Hermes server.
   now ACTUALLY train-only z-scored (the spec field
   `normalization="train-only-zscore"` was always declared but never applied). A
   NEW semantic version — NOT comparable to the raw-EMA Serie-1.
+- **Follow-up 1E–1H (§6):** measurement fixed + the array path wired into the
+  existing trainer + a normalized cache rebuilt; the bounded real-GPU training
+  probe (1G) RAN but GATED at Stage 1 (parity is noise-level vs the exact-0.0 bar
+  + a GPU-evidence gap). 1H deliberately NOT started; decision pending.
 
 ## 1. Measurement (PERF-1A/B) — where the time went
 
@@ -162,15 +166,154 @@ clean tree per a git-stash baseline check).
   untouched deliberately. A follow-up decision may be wanted if the probe is
   reused for training-relevant measurement.
 
-## 6. Not done / pending (separate approvals)
+## 6. PERF-1E/1F/1G — measurement fix, trainer wiring, bounded real-training probe (2026-12-29)
 
-- GPU-context whole-epoch A/B (the real-sweep end-to-end number).
+Andreas' follow-up plan (`SERIE1_PERFORMANCE_PLAN.md`, stages 1E–1H), executed
+with the Parent-Agent defining/reviewing and a Qwen sub-agent implementing; every
+package independently verified (tests re-run with real exit codes, diff reviewed,
+frozen boundary checked). Graphify refreshed after each code change.
+
+### PERF-1E — measurement-tool fixes (code + synthetic tests)
+`performance_probe.py` / `serie1_performance_probe.py` /
+`serie1_whole_epoch_ab.py`: monotonic CPU timing; REAL CUDA events + boundary
+sync for GPU spans (warmup synced before measuring; no per-row syncs); inference
+under `no_grad` marked not-a-training-step; genuine GPU-proof collection so
+`completed` is reachable WITH evidence yet fail-closed WITHOUT it (missing proof
+⇒ `failed` + non-zero exit; fabricated/mocked blobs rejected); setup costs
+reported separately; a bounded `fit_numeric_zscore` profiler that DISCARDS its
+diagnostic stats (never training stats) + emits a STOP verdict on untenable
+extrapolation. Verified: targeted suites exit 0 (128 passed); CLI refuses cuda on
+a CPU host (exit 2, no fallback); `cnn_v2_training` untouched by E.
+
+### PERF-1F — array path wired into the EXISTING trainer (code + tests)
+`_batch_tensors(..., backend=)` single entry point threaded through fit / epochal
+validation / final evaluation / report; runner switch
+`SERIE1_INPUT_BACKEND=legacy|array` (default `legacy`) +
+`SERIE1_ARRAY_CACHE_ROOT`; missing/stale cache ⇒ `SystemExit`, NO silent fallback
+or auto-build. Cache trust verified NON-CIRCULARLY (eligibility/splits/order
+re-derived from SOURCE + z-score stats RE-FIT over eligible TRAIN rows, compared
+bit-exactly — never echoing the manifest). Old raw-EMA manifests REJECTED
+technically via a new manifest field `numeric_semantic_version` (even when payload
+checksums reseal cleanly). Both backends share identical corrected semantics;
+batch parity bit-exact (`torch.equal` + raw bytes; real dual-backend fit →
+bit-identical weights). Frozen v1 untouched; F suite 21 passed / exit 0.
+
+### Normalized cache rebuild (supersedes the stale raw-EMA caches)
+Fresh z-scored array cache for `candles+ema50` rebuilt under the corrected
+semantics: 24 688 rows, ~2.74 GB, identity `sha256:f6c6d3e35ac6e12c2…`, manifest
+`numeric_semantic_version=v2-numeric-train-zscore-2026-12`, provenance
+`train-only-zscore / population_std_ddof0 / eligible-train-only`. Built into a NEW
+root (`array-caches-zscore/`); the earlier raw-EMA caches are left untouched (and
+are now rejected as stale by 1F). Only the `candles+ema50` arm was rebuilt; the
+`candles` arm still holds only the stale raw-EMA cache.
+
+### PERF-1G — bounded real-training probe: RAN on GPU, GATED at Stage 1 (exit 3)
+Additive harness `perf1g_probe.py` / `serie1_perf1g_probe.py` (26 tests, exit 0):
+staged (Stage 1 = one real fwd+bwd+opt step per backend, then ≤4 + a short
+validation pass), caps enforced fail-closed, identical initial state across both
+backends via the trainer's OWN seeded construction (`CnnV2Model(spec, seed)` +
+fresh Adam + MSELoss) with RNG restored before each compared measurement. Run on
+the RX 7900 XTX (torch 2.9.1+rocm6.3, device=cuda), arm `candles+ema50`, seed 0,
+batch 32, caps wall≤900 s / RSS≤4 GiB / VRAM≤4 GiB / output≤256 MiB, parity
+tolerance default **0.0 (exact)**.
+
+- **Setup + trust PASSED (strong):** array-cache trust verified NON-CIRCULARLY —
+  24 688 rows, splits 18 496 train / 6 192 valid / 0 excluded, semantic version
+  correct, normalization stats **bit-exact vs an independent re-fit**, row order
+  (24 688 positions) + spec/source identities checked; legacy construction ok.
+  Setup total ~174 s, dominated by the full-cohort stats re-fit (~153 s ≈ 2.5 min)
+  — consistent with PERF-1E's caveat that real (longer) histories cost more than
+  the ~6 s synthetic estimate.
+- **STOPPED at the Stage-1 gate (`status: failed`, exit 3)** for two reasons:
+  1. **legacy↔array parity is NOT bit-exact on GPU.** Deltas are tiny — images
+     batch max-abs-error ~**5.96e-8** (= one float32 ulp at 1.0), weight-delta
+     max-abs-error up to ~**6.8e-7**. This is **float-rounding / GPU level, not a
+     semantic divergence** (PERF-1C/1F were bit-exact on CPU; the likely cause is
+     build-time-baked vs read-time-applied normalization, and/or ROCm kernel
+     non-determinism). But the gate tolerance was **exact 0.0**, so it fired.
+  2. **GPU evidence was not collected** (`gpu_evidence.collected=false`) — the
+     seal requires genuine collected evidence for `completed` on a cuda request.
+
+**Interpretation & next step (decision pending with Andreas — LATER SUPERSEDED by
+the G-R addendum below: the cause was proven to be a `/255` conversion-ORDER/device
+difference and fixed minimally, NOT „noise", and NO tolerance was loosened).** The exact-0.0
+parity bar — inherited from CPU bit-exactness — is too strict for a GPU
+cross-path comparison; the observed deltas are noise. Before a clean G rerun:
+(a) isolate GPU non-determinism vs an assembly/normalization-order difference via
+a same-backend self-parity check; (b) resolve the harness's GPU-evidence
+collection; (c) fix a JUSTIFIED parity tolerance appropriate for GPU (e.g. ~1e-5
+absolute — catches any real divergence ≫ while allowing float noise) decided
+BEFORE the rerun. The tolerance was **not** silently loosened, and **PERF-1H was
+deliberately NOT started** (G did not pass its gate). Report saved privately:
+`var/market-trader/experiments/perf1g-probe-20261229T152732Z/perf1g_probe.json`.
+
+### G-R addendum (Reparatur vor Wiederholung) — 29. Dezember 2026
+
+Andreas' Nachtrag `SERIE1_PERFORMANCE_PLAN.md` § „PERF-1G-R" verlangt Reparatur
+vor Wiederholung und untersagt zwei Dinge: das Abhaken der kleinen Abweichungen
+als „harmloses GPU-Rauschen" UND ein pauschales Toleranz-Lockern (kein `1e-5`)
+bzw. einen H-Start, um das Gate zu umgehen. Die o.a. Hypothese („Deltas sind
+Rauschen; Toleranz auf ~1e-5") wurde **nicht** übernommen. Stattdessen:
+
+- **G-R1 — Harness gehärtet** (`perf1g_probe.py`, `serie1_perf1g_probe.py`):
+  beide Stage-1-Records + der Paritätsvergleich werden jetzt VOR der
+  Gate-Entscheidung serialisiert; `_run_stage1` gibt Probleme zurück statt vor der
+  Rückgabe zu werfen; echte GPU-Belege werden nach Stufe 1 aus den **ausgeführten**
+  Records gesammelt (nicht erst nach Stufe 2 / nicht aus einem unbenutzten Modell);
+  Paritätsfehler / erreichte Stufen / Beleg-Erfassungsstatus werden separiert
+  gemeldet. Das frühere `collected=false` war damit eine **Ablauf-/Reporting-Folge**
+  des frühen Abbruchs — **kein** unabhängiger Hardware-/Sammlungsdefekt. Suite grün
+  (Kern 39 passed; Toleranz bleibt exakt 0.0; Gates/Caps unverändert).
+- **G-R2 — Ursache auf echtem GPU bewiesen** (Diagnosen-Runner, Bericht
+  `var/market-trader/experiments/perf1g-r2-diagnose-20261229T201830Z/`): die drei
+  `/255`-Konvertierungs-Reihenfolgen getrennt gemessen — **Legacy rechnet auf dem
+  Gerät** (Image-Hash `fec5ea5b`), das **frühere Array tat float32+/255 auf der CPU
+  vor dem Transfer** (`df982833`); **Geräte-Div ist bit-identisch zu Legacy**
+  (pairwise 0.0); nur `cpu-div-then-transfer` weicht um **genau 5.96e-8 (1 float-ULP)**
+  ab. Jeder Modus intern deterministisch, **beide Backends voll selbst-wiederholbar**
+  ⇒ **weder ROCm-Nondeterminismus noch ein EMA-/Skalierungsfehler**; Numerics/Targets
+  waren bereits bit-identisch.
+- **G-R3 — minimaler, bewiesener Fix** (`v2_array_cache.py`,
+  `ArrayCache.batch_tensors`): der Nicht-CPU-Zweig transferred jetzt **roh-uint8
+  zuerst aufs Gerät und rechnet dann float32+/255 auf dem Gerät** (die
+  bit-identische Reihenfolge wie Legacy); per-Batch-Transfers bleiben. Cache-Bytes /
+  Numerics / Targets / Skalierung / Dtype / Trainer unverändert; **Toleranz bleibt
+  exakt 0.0**. Verifiziert: Suiten exit 0 + echter GPU-Mikronachweis auf der XTX
+  (`test_cuda_batch_images_bit_identical_to_legacy` PASSED; Fail-Closed-Negativtests
+  lösen die Gates weiter aus).
+- **G-R4 — begrenzte Wiederholung** (Bericht
+  `var/market-trader/experiments/perf1g-r4-rerun-20261229T205541Z/`; der alte
+  Fehlschlag-Bericht `…152732Z` blieb unangetastet): **Stufe-1-Parität BESTAND auf
+  echtem cuda EXAKT** — alle Batch-Tensor- **und** Gewichts-Fehler **0.0**, Toleranz
+  0.0, beide Backends ausgeführt, **echte GPU-Belege gesammelt**. Danach stoppte
+  der Probe fail-closed an einem **Projektions-Gate** (lineares Hochrechnen eines
+  Einzelschritts auf eine **volle** Train-Epoche): **Legacy ≈ 2361,8 s (> 900 s
+  Wall-Budget)** → Stopp vor Stufe 2/Seal. **Weder Cap erhöht noch das Gate umgebogen.**
+
+**Entscheid (Andreas, Option a):** Stufe-1-exakte-Parität + echte GPU-Belege +
+saubere Schritte beider Backends erfüllen den Validierungszweck von PERF-1G → **G
+im Kern validiert**; dokumentiert + Pause. **PERF-1H bleibt gesperrt** bis zu einer
+expliziten Budget-/Scope-Freigabe. Hinweis für ein späteres H/Budget: eine volle
+Legacy-Epoche proiectiert auf diesem Setup auf **~39 Min** (Realwert aus dem
+Projektions-Gate — **keine** Durchsatz-Aussage des begrenzten Probes). Der PC wurde
+nach der Dokumentation wieder **abgeschaltet** (kein Idle).
+
+## 7. Not done / pending (separate approvals)
+
+- **PERF-1G is VALIDATED in essence** (Stage-1 exact parity on real GPU + genuine
+  GPU proofs; see the G-R addendum above). A *sealed* `completed` bounded run
+  (through Stage 2) stays OPTIONAL: it would need either an explicitly larger wall
+  budget or a reviewed change so the projection gate reflects the bounded stages
+  rather than a full epoch. Caps were NOT raised and the gate was NOT bypassed to
+  force it.
+- **PERF-1H** GPU-context whole-epoch A/B (the real-sweep end-to-end number) —
+  gated behind an explicit budget/scope approval (context: a full legacy epoch
+  projects to ~39 min here). NOT started.
 - Deployment / wiring the array cache into the production sweep runner.
-- The probe GPU-evidence-collection refinement.
-- Rebuilding the full-cohort array caches under the corrected (z-scored) numeric
-  semantics + a corrected control run, when commissioned.
+- Z-scored cache for the `candles` arm + retiring the stale raw-EMA caches, when
+  commissioned.
 
-## 7. Reproducibility
+## 8. Reproducibility
 
 - Throughput code (PERF-1A/B/C): `performance_probe.py`,
   `serie1_performance_probe.py`, `v2_array_cache.py`, `serie1_ab_benchmark.py`,
@@ -180,8 +323,14 @@ clean tree per a git-stash baseline check).
   (`fit_numeric_zscore`, `NumericZScoreStats`, `V2Cache.numeric_zscore_stats`) +
   `v2_array_cache.py` (+ tests `test_v2_numeric_zscore`, fixture
   `frozen_boundary_sha256.json`; `test_v2_array_cache` re-specced).
+- PERF-1E/F/G (2026-12-29): `performance_probe.py` (E timing/proof),
+  `cnn_v2_training.py` + `v2_array_cache.py` + `serie1_ablation.py` (F backend
+  wiring), `perf1g_probe.py` + `serie1_perf1g_probe.py` (G harness) (+ tests
+  `test_perf1e_probe_fixes`, `test_perf1f_input_backend`, `test_perf1g_probe`).
 - Artifacts (private, outside git): build reports + `whole_epoch_ab.json` +
-  perf-probe reports under `var/market-trader/...`; the array caches live on
-  the Nobara PC `/data` (PC shut down after the run).
+  perf-probe reports + the `perf1g-probe-20261229T152732Z` JSON under
+  `var/market-trader/...`; the z-scored `candles+ema50` array cache lives on the
+  Nobara PC `/data` under `array-caches-zscore/` (the earlier raw-EMA caches and
+  the Serie-1 run dir are left untouched).
 - Source run: `serie1-20261228T085004Z`. Eligibility `min_history=50` (shared,
   decision A). 2025 stays reserved / untouched.
