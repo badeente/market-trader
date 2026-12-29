@@ -1,5 +1,33 @@
 # Roadmap-Entwurf: ML-Experimentierumgebung für market-trader
 
+## Aktueller Nachtrag — 29. Dezember 2026: GPU-Paritätsdiagnose G-R
+
+Nach dem Stage-1-Abbruch der realen G-Probe: **Teilberichte/GPU-Belege vor Gates
+sichern → CPU-/GPU-Skalierung und Selbstvergleich je Backend isolieren →
+minimaler belegter Fix → begrenzte G-Wiederholung**. Qwen-Einstieg mit Tests und
+Stopppunkten: [PERF-1G-R in SERIE1_PERFORMANCE_PLAN.md](SERIE1_PERFORMANCE_PLAN.md).
+E/F nicht erneut implementieren, Toleranz nicht pauschal lockern und kleine
+Abweichungen nicht schon als harmloses GPU-Rauschen abnehmen. H bleibt bis zu
+positiver G-Abnahme und eigener Budgetfreigabe gesperrt. Nur Dokumentation in
+diesem Auftrag; bestehende Implementierungsarbeit und Messartefakte erhalten.
+
+## Vorrangiger Planungsnachtrag — 29. Dezember 2026: PERF-1E–H
+
+Nach dem CPU-Input-Benchmark und der separaten EMA-Normalisierungskorrektur:
+**Messung reparieren → normalisierten Array-Pfad im vorhandenen Trainer anbinden
+→ kleine echte Trainings-/Validierungsproben → erst dann ein vollständiges
+GPU-Epochen-A/B.** Qwen-Einstieg mit Tests, Schnittstellen und Stopppunkten:
+[SERIE1_PERFORMANCE_PLAN.md](SERIE1_PERFORMANCE_PLAN.md), aktuelle Einordnung:
+[CNN_RESEARCH_SWEEP_ROADMAP.md](CNN_RESEARCH_SWEEP_ROADMAP.md).
+
+Ein Arm (`candles+ema50`), Seed 0, Batch 32, je Backend eine Epoche; kein großer
+Sweep. Vollständige aktuelle TRAIN-Stats und explizite Ablehnung alter raw-EMA-
+Array-Caches sind Voraussetzung. Kalibrierung/Setup und zusätzliche Auswertungen
+getrennt messen. Bisherige Input-Beschleunigung nicht als bereits gemessene
+Trainingsbeschleunigung ausgeben. Umfang und Caps echter Messläufe gesondert
+festhalten; der Roadmap-Auftrag selbst startet keine Implementierung oder Runs.
+Die folgenden älteren Reihenfolgen sind historischer Stand.
+
 ## Planungsnachtrag — 28. Dezember 2026: Performance vor weiterer CNN-Forschung
 
 Nach den abgeschlossenen Serie-1-Runs wird **PERF-1** als Zwischenpaket

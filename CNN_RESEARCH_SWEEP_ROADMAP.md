@@ -1,10 +1,66 @@
 # CNN-Forschung & Run-Sweeps — Roadmap (Plan, kein Code)
 
-Planungsstand: 28. Dezember 2026. **Neue Planpakete sind noch keine Umsetzung.**
+Planungsstand: 29. Dezember 2026. **Neue Planpakete sind noch keine Umsetzung.**
 Kein Code, keine Deployments, keine Fits daraus abgeleitet. Freigaben pro
 Phase erfolgen separat (mensch-im-Loop, wie bei AP9).
 
-## Vorrangiger Zwischenschritt — 28. Dezember 2026: PERF-1
+## Aktuelle Priorität — 29. Dezember 2026: G-R vor G-Wiederholung und H
+
+E/F sind implementiert; die reale GPU-Probe G wurde mit Paritätsfehler an
+Stage 1 gestoppt (Exit 3). Stage 2/H liefen nicht. Qwen-Auftrag zur Vorbereitung:
+[SERIE1_PERFORMANCE_PLAN.md — aktueller Einstieg PERF-1G-R](SERIE1_PERFORMANCE_PLAN.md),
+beauftragt zur Dokumentation durch Andreas (Discord `1587546064242606323`).
+
+1. **G-R1:** bereits ausgeführte Teilmessungen und echte Gerätebelege vor
+   Abbruch-Gates sichern. Fehlende GPU-Belege nach frühem Paritätsabbruch nicht
+   ungeprüft als unabhängigen Hardware-/Sammlungsdefekt behandeln.
+2. **G-R2:** rohe Inputs und CPU-/GPU-`/255` getrennt prüfen; Selbstvergleich
+   je Backend mit identischen Zuständen vor Legacy↔Array durchführen.
+3. **G-R3:** belegten Konvertierungsunterschied minimal beheben; exakte CPU-
+   Input-Parität erhalten, verbleibende GPU-Toleranzen getrennt begründen und
+   vorab reviewen. Kein pauschales `1e-5`, um das Gate grün zu machen.
+4. **G-R4:** nach Tests/Review und Messfreigabe G begrenzt wiederholen.
+   **H bleibt gesperrt**, bis ein sauberer G-Nachweis plus Budgetfreigabe vorliegt.
+
+Vollständige Teilrecords auch bei Fehlern, Caps und unveränderte historische
+Artefakte sind Pflicht. Die kleinen bisherigen Fehlerbeträge belegen noch nicht
+„nur GPU-Rauschen“. Kein großer Lauf oder neue Optimierung aus diesem Plan.
+Die folgenden E–H-Abschnitte sind vorherige Planung; aktueller Einstieg ist G-R.
+
+## Vorheriger Folgeplan — 29. Dezember 2026: erst korrekte Messung, dann größer
+
+PERF-1-Messwerkzeug/Array-Cache sind implementiert; die EMA-Normalisierung wurde
+danach separat korrigiert. Aktueller Bericht: [PERF1_RESULTS.md](PERF1_RESULTS.md).
+Der bisherige CPU-Input-Gewinn ist gemessen, der vollständige Trainingsgewinn
+noch nicht. Die 2,16× sind eine Projektion, die GPU-Forward-Zeit ist noch nicht
+als synchronisierte GPU-Messung abgenommen. Der Runner nutzt noch Legacy.
+
+Andreas beauftragt den aktualisierten Qwen-Plan (Discord `1587422280391331872`):
+[SERIE1_PERFORMANCE_PLAN.md — vorrangiger Nachtrag PERF-1E–H](SERIE1_PERFORMANCE_PLAN.md).
+
+1. **PERF-1E:** GPU-Zeit-/Nachweis-/Exitcode-Messung reparieren; Normalisierungs-
+   statistik, Quellprüfung und Cache-Setup separat begrenzt vermessen.
+2. **PERF-1F:** aktuellen normalisierten Array-Pfad in denselben Trainer und
+   seine Validierung/Auswertung integrieren; alte rohe EMA-Array-Caches technisch
+   ablehnen. Keine zweite Trainingsimplementierung oder geänderte Lernparameter.
+3. **PERF-1G:** nach unabhängigen Tests ein echter Trainingsbatch, dann höchstens
+   vier feste Batches je Backend plus kurze Validierungsprobe; Caps und Parität
+   prüfen und erst daraus das Budget für den größeren Messschritt ableiten.
+4. **PERF-1H:** nach Budgetfreigabe ein tatsächlicher GPU-A/B-Vergleich:
+   `candles+ema50`, Seed 0, Batch 32, **je Backend genau eine vollständige
+   Train-/Validierungsepoche**. Keine weiteren Varianten/Epochen/Seeds.
+5. Messbericht/Review, erst danach weitere Optimierungen oder Forschungsruns.
+
+Beide Pfade verwenden dieselbe korrigierte train-only Normalisierung und
+Initialisierung. Warm-Training, Cold-Setup und zusätzliche Abschlussauswertungen
+getrennt berichten. Reale Epochen messen, nicht aus Input-Parität eine exakte
+Laufzeit ableiten. Kein weiterer spekulativer GPU-Renderer/Worker-/Batch-Sweep.
+Der Detailplan definiert Schnittstellen, Fehler-/Paritätstests, Caps und
+Stopppunkte. Dieser Dokumentationsauftrag startet keinen Code und keinen Run.
+Die älteren datierten Abschnitte bleiben historische Planung, nicht aktueller
+Auftrag zur Wiederholung von PERF-1A–D.
+
+## Historischer Zwischenschritt — 28. Dezember 2026: PERF-1
 
 Serie 1 wurde inzwischen ausgeführt; Ergebnisse und Laufzeitbefunde stehen in
 [SERIE1_RESULTS.md](SERIE1_RESULTS.md) und

@@ -2,8 +2,9 @@
 
 > Historischer Architektur-/Backtestplan. Der aktuelle Lieferstand nach AP1–AP8C, bewusst zurückgestellte Funktionen und neue Freigabegrenzen stehen in [EXPERIMENT_WORKBENCH_ROADMAP.md](EXPERIMENT_WORKBENCH_ROADMAP.md). Ältere Inventur- und Offen-Aussagen unten beschreiben ihren damaligen Stand, nicht automatisch den heutigen Projektstatus.
 
-> Nächster CNN-Forschungs-Zwischenschritt (28.12.2026): [PERF-1 — begrenztes
-> Profiling, gezielte Datenpipeline-Optimierung und Paritätsabnahme für Qwen4](SERIE1_PERFORMANCE_PLAN.md).
+> Nächster CNN-Forschungs-Zwischenschritt (29.12.2026): [PERF-1G-R für Qwen —
+> Teilberichte vor Gates sichern, CPU-/GPU-Skalierung und Selbstparität prüfen,
+> minimal beheben und erst dann G wiederholen; H bleibt gesperrt](SERIE1_PERFORMANCE_PLAN.md).
 > Reihenfolge und Freigabegrenzen: [CNN_RESEARCH_SWEEP_ROADMAP.md](CNN_RESEARCH_SWEEP_ROADMAP.md).
 
 Stand 2026-11-11 · M4-Strategiewechsel und Pullback-Portierung geprüft

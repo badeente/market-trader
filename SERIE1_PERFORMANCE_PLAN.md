@@ -1,6 +1,6 @@
 # PERF-1 — Datenpipeline messen und gezielt beschleunigen
 
-Stand: 28. Dezember 2026. **Umsetzungsplan für Qwen4, noch keine Ausführung.**
+Stand: 29. Dezember 2026. **Neue Folgepakete sind noch keine Ausführung.**
 Dokumentationsauftrag: Andreas, Discord `1587204804541808651`.
 
 Einordnung: [CNN-Roadmap](CNN_RESEARCH_SWEEP_ROADMAP.md),
@@ -8,6 +8,313 @@ Einordnung: [CNN-Roadmap](CNN_RESEARCH_SWEEP_ROADMAP.md),
 [Laufzeitbefunde](SERIE1_RENDERING_FEASIBILITY.md).
 Die eingefrorenen Forschungsentscheidungen in
 [CNN_RESEARCH_PHASE1_CONTRACT.md](CNN_RESEARCH_PHASE1_CONTRACT.md) bleiben erhalten.
+
+## Aktueller Qwen-Einstieg — 29. Dezember 2026: PERF-1G-R (Reparatur vor Wiederholung)
+
+Dokumentationsauftrag Andreas, Discord `1587546064242606323`. Dieser Nachtrag
+hat Vorrang vor den älteren Arbeitsfolgen darunter. E/F sind inzwischen
+implementiert; **nicht erneut bauen**. Der reale G-Versuch vom 29.12. endete
+an Stage 1 mit `status=failed`, Exit 3; Stage 2 und H wurden nicht ausgeführt.
+Ausgangsnachweis: `perf1g-probe-20261229T152732Z/perf1g_probe.json` im privaten
+Experimentverzeichnis; Ergebnisbeschreibung: [PERF1_RESULTS.md](PERF1_RESULTS.md).
+
+### Befund und Ziel
+
+- Beobachtet: Bildabweichung bis `5.960464477539063e-08`, Gewichtsdelta-
+  Abweichung bis `6.780028343200684e-07`. **Nicht bereits als harmloses GPU-
+  Rauschen oder bewiesene semantische Gleichheit abnehmen.**
+- Konkreter Unterschied: Legacy führt float32 `/255` auf dem angeforderten
+  Gerät aus, `ArrayCache.batch_tensors` bisher auf CPU vor dem GPU-Transfer.
+  Dies ist ein zu isolierender Konvertierungsunterschied, kein Beweis für
+  ROCm-Nichtdeterminismus oder einen EMA-Skalierungsfehler.
+- `_run_stage1` wirft bei Paritätsfehler vor der Rückgabe. Dadurch bleibt
+  `report.stage1=null`. GPU-Belege werden erst hinter Stage 2 gesammelt und
+  werden beim frühen Abbruch übersprungen. `collected=false` ist hier zunächst
+  eine Ablauf-/Reportingfolge, kein unabhängig nachgewiesener GPU-Ausfall.
+- Setup ca. 174 s; davon ca. 153 s **Cacheprüfung einschließlich Statistik-
+  Refit**, keine isoliert gemessene Statistikzeit. Keine neue Setup-Optimierung
+  oder bessere Trainingszeit aus diesen zusammengesetzten Zeiten ableiten.
+
+**Ziel:** Ursache eingrenzen und minimal beheben, Fehlerberichte vollständig
+machen, dann G erneut sauber prüfen. **Keine pauschale Toleranzerhöhung auf
+1e-5 und kein H-Start, um den Fehler zu umgehen.**
+
+### G-R1 — Teilmessungen und echte GPU-Belege vor Gates sichern
+
+Primär `src/market_trader/perf1g_probe.py` und `tests/test_perf1g_probe.py`;
+GPU-Helfer in `performance_probe.py` nur soweit nötig ändern.
+
+- Pro Backend tatsächliche Schritte, Geräte, Input-/Forward-/Backward-/
+  Optimizer-Zeiten und Speicher unmittelbar erfassen. Beide Stage-1-Records und
+  den Paritätsvergleich **vor** der Gate-Entscheidung im privaten Bericht
+  serialisierbar ablegen; interne volle Tensoren nicht ungefiltert ins JSON schreiben.
+- Echte GPU-Belege während/nach bereits ausgeführter Arbeit mit deren Modell
+  und Tensoren sichern, nicht erst nach erfolgreicher Stage 2 oder anhand eines
+  neu konstruierten unbenutzten Modells. Fehler-Finalisierung muss vorhandene
+  Belege und abgeschlossene Teilschritte erhalten, ohne weitere Fits auszulösen.
+- Primären Paritätsfehler, nicht erreichte Stufen und gescheiterte/noch nicht
+  versuchte Belegerhebung getrennt ausweisen. Keine GPU-Belege erfinden; bei
+  tatsächlichem Sammelfehler Ursache dokumentieren. Auch mit GPU-Belegen bleibt
+  eine fehlgeschlagene Paritätsprüfung `failed` mit Nichtnull-Exitcode.
+- Abbruch nach nur einem Backend oder mitten in einer Operation ehrlich als
+  teilweise ausgeführt kennzeichnen. Atomarer privater Fehlerbericht innerhalb
+  der Caps; auch Supervisor-Abbruch darf keinen irreführenden Erfolg erzeugen.
+
+**RED/GREEN-Tests:** erzwungene Paritätsverletzung nach beiden Backends → beide
+Records und Fehlervergleich erhalten, Stage 2 nicht gestartet; Fehler nach dem
+ersten Backend → nur dieser als ausgeführt erfasst; Sammelfehler bleibt sichtbar;
+Gates/Caps werden nicht abgeschwächt. Synthetische Tests sind kein GPU-Nachweis.
+
+### G-R2 — Skalierung und Wiederholbarkeit getrennt diagnostizieren
+
+Kleine deterministische Fixtures zuerst, reale GPU-Diagnose separat budgetieren.
+Vorgesehene Testergänzungen: `tests/test_perf1g_probe.py`,
+`tests/test_perf1f_input_backend.py`, `tests/test_v2_batch_parity.py`.
+
+1. Identische rohe uint8-RGB-Daten einschließlich aller Bytewerte 0–255,
+   Extremwerte, voller/ungerader Batches und festgelegter Reihenfolge verwenden.
+   Bildbytes, rohe Ziele und normalisierte numerische Features **vor** dem
+   float32-Cast/Transfer vergleichen; anschließend jeden Konvertierungsschritt.
+2. CPU-Konversion exakt gegen die CPU-Referenz prüfen. Auf derselben Ziel-GPU
+   getrennt messen: bisheriges Array-CPU-div→Transfer, Legacy-GPU-div und eine
+   begrenzte Array-Transfer→GPU-div-Diagnose. Rohdaten, float32-Dtype und `/255`
+   gleich halten; nicht gleichzeitig Normalisierung, AMP oder Modell ändern.
+3. Beide Backends jeweils zweimal mit **demselben vorab festgelegten Batch**,
+   bytegleicher Initialisierung, frischem Optimizer und wiederhergestelltem RNG
+   vergleichen (Legacy↔Legacy, Array↔Array). Input-Gleichheit, Prognosen/Loss,
+   Gradienten sowie Updates getrennt ausweisen; danach Legacy↔Array vergleichen.
+   Keine Gewichte oder Warmup-Updates zwischen Vergleichsarmen übernehmen.
+4. Konvertierungsdifferenz und verbleibende Kernel-/Update-Abweichungen getrennt
+   bewerten. Eine kleine absolute Abweichung allein beweist weder Harmlosigkeit
+   noch zufälligen GPU-Nichtdeterminismus; Abweichungen lokalisieren und belegen.
+
+Diese Mikrodiagnose ist **kein** Epochenvergleich, kein zusätzlicher Seed-Sweep
+und kein Anlass für einen Vollcache-Build. Ausführungszahlen, Sample-/Quell- und
+Codeidentitäten, Geräte, Synchronisationsmethode und Fehlergrößen dokumentieren.
+
+### G-R3 — Minimaler Fix und expliziter Paritätsvertrag
+
+- Bestätigt die Diagnose die Bildskalierung als Ursache, den Array-Pfad minimal
+  an die Legacy-float32-Geräteoperation angleichen; batchweise Transfers behalten.
+  Historischen Referenzpfad, Cache-Bildbytes, z-scored Features, Ziele, Lernrezept
+  und eingefrorene Artefakte nicht für ein grünes Gate verändern.
+- CPU-Input-Parität bleibt exakt. Für deterministisch identische Roh-/Input-
+  Werte keine allgemeine Gewichtstoleranz als Schlupfloch verwenden. Falls
+  trotz angeglichener Konversion messbare GPU-Update-Abweichungen verbleiben,
+  separaten Vorschlag mit Selbstvergleich, absoluten/relativen Fehlern und
+  Sensitivitätsbezug vorlegen. Input-, Prognose-/Loss- und Update-Toleranzen
+  getrennt begründen, vor dem nächsten Abnahmelauf festlegen und reviewen lassen.
+  Keine Toleranz automatisch aus dem gerade fehlgeschlagenen Lauf erhöhen.
+- Vorab bewusst beschädigte Bild-/Feature-/Zielwerte und falsche Reihenfolge
+  als Negativtests einbauen: die zugehörigen Input-/Paritätsgates müssen weiterhin
+  auslösen. Keine geänderte Numeric-Semantik oder automatische Cache-Migration.
+
+**Abnahme:** fokussierte Tests für R1–R3 und bestehende E/F/G-/Normalisierungs-
+Tests mit tatsächlichen Exitcodes, unabhängiges Parent-Review, positiver echter
+GPU-Mikronachweis. Kein reiner CPU-/Mock-Test als GPU-Gleichheitsabnahme.
+
+### G-R4 — Begrenzte G-Wiederholung; H bleibt separat gesperrt
+
+Erst nach R1–R3 und beauftragtem realem Messumfang: G mit unveränderter aktueller
+train-only Semantik, `candles+ema50`, Seed 0, Batch 32 erneut ausführen.
+Stage 1 zuerst; nur bei bestandenem Gate höchstens vier feste Trainingsbatches
+pro Backend plus kurze Validierung mit Teilbatch. Quelle/aktuelle Caches erneut
+verifizieren, aber nicht überschreiben oder automatisch neu bauen.
+
+Vorher Wall-/RSS-/VRAM-/Output-Caps numerisch festhalten, einschließlich Setup,
+Warmup, Diagnosen und Fehlersicherung. Frühere Caps nicht still erhöhen;
+keine Auto-Retries, neuen Dauerjobs, Shutdowns oder fremden Prozessabbrüche.
+Neues privates versioniertes Ergebnis mit Paritätsvertrag, Teilrecords,
+tatsächlichen GPU-Belegen, Phasenzeiten und konsistentem Status/Exitcode sichern.
+Alten fehlgeschlagenen Bericht unverändert behalten; Erkenntnisse als datierten
+Nachtrag in `PERF1_RESULTS.md` dokumentieren, insbesondere Rauschen nicht als
+schon bewiesene Ursache und `collected=false` nicht pauschal als zweiten Defekt.
+
+**Stopppunkt:** G-Bericht unabhängig prüfen. Erst ein sauberer positiver G-
+Nachweis und eine eigene Budgetfreigabe erlauben den bestehenden H-Plan.
+Dieser Roadmap-Auftrag selbst ist nur Dokumentation: keine Implementierung,
+reale Diagnose, Fits, Commits/Pushes oder Deployments dadurch automatisch starten.
+
+## Vorheriger Folgeplan — 29. Dezember 2026: PERF-1E bis H
+
+Andreas hat nach Review und Diskussion die nachstehende Reihenfolge für Qwen
+zur Roadmap beauftragt (Discord `1587422280391331872`). **Für den aktuellen
+Einstieg zuerst G-R oben lesen; PERF-1A–F nicht erneut implementieren.** Die ursprünglichen Abschnitte darunter sind
+der historische Ausgangsplan; bei Abweichungen hat dieser Nachtrag Vorrang.
+
+### Ausgangsstand und noch offene Nachweise
+
+- Messwerkzeug und Array-Cache sind implementiert (`0dc3ada`);
+  [PERF1_RESULTS.md](PERF1_RESULTS.md) enthält die bisherigen Ergebnisse.
+- Die gemessene starke CPU-Input-Beschleunigung ist kein gemessener vollständiger
+  Trainings-Speedup. Die dortigen 2,16× sind eine Projektion aus Teilmessungen.
+  Der alte Whole-Epoch-Helfer vermischt Fit, zusätzliche Abschlussauswertungen
+  und Division durch Epochenzahl; daraus keine reine Epochenzeit ableiten.
+- Die GPU-Forward-Zahlen sind ohne GPU-Events/Synchronisation nicht als
+  Hardware-Rechenzeit abgenommen; die damaligen GPU-Probes endeten als `failed`.
+- EMA-Z-Score ist separat implementiert (`21b1ae2`). **Die aktuelle korrigierte
+  Semantik ist ab jetzt die gemeinsame Referenz beider Performance-Pfade.**
+  Kein Performance-Vergleich zwischen historischem raw-EMA und neuem Z-Score.
+- Der normale Serie-1-Runner verwendet noch den Legacy-Eingabepfad. Die alten
+  raw-EMA-Array-Caches nicht als aktuelle Trainingscaches übernehmen.
+
+**Entscheidung:** Zuerst Messung und Integration fertigstellen, danach begrenzt
+repräsentativer messen. Keine weiteren spekulativen Optimierungen, kein großer
+Sweep, kein GPU-Renderer. Neu eingeführte Kosten der Normalisierungsstatistik
+zuerst messen; nur bei belegtem Engpass ein eigenes Optimierungspaket vorlegen.
+
+### PERF-1E — Messung reparieren und neue Setup-Kosten sichtbar machen
+
+Umfang: `performance_probe.py`, `serie1_performance_probe.py`,
+`serie1_whole_epoch_ab.py` und zugehörige kleine Tests.
+
+1. CPU-Wallzeit weiter monoton messen. Für CUDA/ROCm echte GPU-Events und
+   Synchronisation an Messgrenzen nutzen; GPU-Warmup vor Messbeginn abschließen.
+   End-to-End-Wallzeit umfasst auch das Ende der eigenen GPU-Arbeit. Keine
+   zusätzlichen Synchronisationen nach jeder Zeile im Produktionspfad.
+2. Inferenz unter `no_grad`/gleichwertigem Inferenzkontext; sie weiterhin klar
+   von Forward/Backward/Optimizer unterscheiden. Ohne übergebenes Modell
+   Forward-Zeit als nicht anwendbar kennzeichnen, nicht nahezu null als Beweis
+   für vernachlässigbare Modellkosten ausgeben.
+3. Echten GPU-Nachweis sammeln: Modell-/Tensor-Geräte, Runtime, zeitlich korrekt
+   gemessene Operationen und eigener Peak-Speicher. Allocated/Reserved sowie den
+   Geltungsbereich der Torch-Allocator-Messung benennen; fremde Prozesse/VRAM
+   nicht als eigenen Verbrauch melden. Keine GPU verfügbar: ablehnen/skippen,
+   nie still auf CPU fallen. `completed` muss mit Nachweisen erreichbar sein;
+   fehlender Nachweis bleibt `failed` mit konsistentem Nichtnull-Exitcode.
+4. Setup separat ausweisen: Quellprüfung/Hashes, Eligibility, Fit der train-only
+   Normalisierungsstatistik, Cache-Build/Öffnen/Verifizieren und Modellaufbau.
+   Setup bleibt innerhalb des harten Gesamtbudgets, verschwindet aber nicht in
+   einer angeblichen Warm-Epochenzeit.
+5. Insbesondere `fit_numeric_zscore` begrenzt profilieren: es ruft momentan
+   `_ema_vector` je Trainingszeile auf, wodurch wiederholte Historien-/EMA-
+   Berechnung entstehen kann. Eine kleine Diagnose-Teilmenge ist nur für
+   Kostenmessung erlaubt; deren Statistiken dürfen nicht als vollständige
+   Trainingsstatistiken in echte Läufe/Caches eingehen. Bei untragbarer
+   Hochrechnung stoppen und Messbefund vorlegen, nicht blind den Vollfit starten.
+
+**Tests/Abnahme:** CPU-/Nicht-GPU-Fehlerfälle synthetisch prüfen; getrennt einen
+begrenzten positiven echten GPU-Smoke-Test nachweisen, sobald beauftragt.
+Gemockte Events, `cuda_available=true` oder Exit 0 bei `status=failed` genügen
+nicht. Messwiederholungen, tatsächlich konsumierte Beispiele, Warmup und
+Abbruch/Exitcodes korrekt zählen. Die historischen Berichte nicht überschreiben;
+neue Berichte eindeutig versionieren.
+
+### PERF-1F — Normalisierten Array-Pfad im bestehenden Trainer anbinden
+
+Umfang: `cnn_v2_training.py`, `v2_array_cache.py`, `serie1_ablation.py` sowie
+Paritäts-/Integrations-/Normalisierungs- und Runner-Tests.
+
+- **Keinen zweiten Trainer schreiben.** Eine explizite Backend-Auswahl am
+  vorhandenen Batch-Einstieg ergänzen und durch Fit, epochale Validierung,
+  Abschlussauswertung und Reportpfad führen. Die bestehende Vierer-Rückgabe von
+  `_batch_tensors` einschließlich optionaler roher Ziele beibehalten; Array-
+  Batches über den vorhandenen `ArrayCache.batch_tensors`-Pfad beziehen.
+- Runner-Schalter im bestehenden Umgebungsvariablen-Stil vorsehen:
+  `SERIE1_INPUT_BACKEND=legacy|array`, Default weiterhin `legacy`;
+  `SERIE1_ARRAY_CACHE_ROOT` für `array` zwingend. Fehlende/inkompatible Caches
+  sind Fehler, kein stiller Legacy-Fallback oder automatischer Voll-Build.
+- Cache-Vertrauen gegen die **aktuelle Anforderung** prüfen: vollständige
+  Quelle, Spec, eligible Zeilen/Splits/Reihenfolge, numerische Semantikversion
+  und auf eligible TRAIN gefittete Stats binden. Erwartete Identität nicht
+  lediglich aus dem zu prüfenden Manifest übernehmen.
+- Alte raw-EMA-Array-Manifeste auch bei korrekten Payload-Prüfsummen technisch
+  ablehnen. Korrigierte numerische Semantik/Stats explizit in Cache-, Run- und
+  Modell-/Vorverarbeitungsnachweisen kennzeichnen; die alte unverändert
+  deklarierte Input-Signatur allein unterscheidet raw und Z-Score nicht.
+- Historische RAW-Pickle-Rendercaches dürfen nur über den korrigierten Legacy-
+  Ausgabepfad mit TRAIN-Normalisierung dienen. Der bisherige
+  `ReadOnlyRenderCache` liefert rohe Werte und ist **nicht** ungeprüft die neue
+  Paritätsreferenz. Im Benchmark keine historischen Cache-Dateien beschreiben;
+  fehlende Daten führen zu Abbruch statt Render-Fallback auf dem Original.
+- Beide Pfade verwenden dieselben vollständigen TRAIN-Stats, Bild-/Zielwerte,
+  Batchgröße, Reihenfolge, Float-Dtypes, Modellinitialisierung, Loss, Adam-
+  Parameter und Best-Checkpoint-Regeln. Validation beeinflusst die Stats nicht.
+  Ein normalisierter Vollcache-Build ist ein eigener budgetierter Setup-Schritt;
+  keine historischen Caches überschreiben oder automatisch beim Runnerstart bauen.
+
+**Tests/Abnahme:** exakte CPU-Input-/Batch-Parität zur korrigierten Referenz,
+Z-Score-/Leakage-Prüfungen, kein EMA/mehrere EMA-Dimensionen, Teilbatches,
+falsche Quelle/Train-Reihenfolge/Stats, altes raw-EMA-Manifest und fehlender Cache.
+Mit kleinen synthetischen Daten beide Backends durch echten Fit + Validierung +
+Abschlussauswertung prüfen; festes gemeinsames Initialmodell und frischer
+Optimizer pro Pfad. Prognose-/Update-/Metrik-Toleranzen vor realem Vergleich
+festlegen, Unterschiede/Maximalfehler berichten. Tests müssen belegen, dass der
+Array-Pfad tatsächlich verwendet wird, nicht unbemerkt doch Legacy lädt.
+
+### PERF-1G — Stufenweise reale Trainingsprobe, erst klein
+
+Nach unabhängiger Prüfung von E/F und einem expliziten Messauftrag:
+
+1. Tatsächlich verfügbare CPU/RAM/VRAM/Platte und konkurrierende Arbeit auf der
+   Ziel-GPU prüfen. Caps für Gesamtwallzeit, RSS, eigenen GPU-Speicher und neue
+   Ausgabebytes **vorher numerisch** festhalten. Keine unbeschränkten Defaults;
+   GPU-Tests ohne Hardware sind Skips und kein Go für die nächste Stufe.
+2. Nur feste Entwicklungsdaten, Arm `candles+ema50`, Seed 0, Batchgröße 32.
+   Zuerst **ein echter Trainingsbatch pro Backend** mit identischen Eingaben
+   und Initialzuständen: Forward, Backward, Optimizer, Geräte und Speicher prüfen.
+   Nur bei Erfolg auf höchstens vier feste Batches pro Backend erweitern.
+   Eine kurze feste Validierungsprobe einschließlich Teilbatch separat messen.
+3. Reale Proben brauchen verifizierte vollständige TRAIN-Stats und aktuelle
+   Cache-Semantik. Falls sie fehlen, Setup-Aufwand erst separat begrenzt prüfen
+   und freigeben lassen. Kleine Diagnose-Stats sind kein Ersatz. Normalisierten
+   Vollcache nicht versteckt innerhalb der Mikroprobe neu erzeugen.
+4. Cold-Setup versus Warm-Training/Validierung getrennt ausweisen; danach
+   realistische Laufzeit- und Speicherprojektion für die Epochenprobe vorlegen.
+   Bei Paritätsfehlern, Cap-Verletzung oder nicht tragbarer Projektion stoppen.
+
+Warmup nur innerhalb des Budgets auf wegwerfbaren Modell-/Optimizer-Kopien.
+Danach für jede Vergleichsmessung denselben gespeicherten Initialzustand,
+frischen Optimizer und gleichen CPU-/GPU-RNG-Zustand herstellen. Keine
+Warmup-Updates oder Gewichte des ersten Pfades in den zweiten übernehmen.
+
+### PERF-1H — Repräsentativer echter GPU-Epochenvergleich
+
+Erst nach positivem G-Bericht und Freigabe des konkreten Epochenbudgets.
+**Ein Arm, ein Seed, je Backend genau eine vollständige Trainings- plus
+Validierungsepoche auf derselben Ziel-GPU.** Also ein Legacy- und ein Array-
+Messdurchlauf, keine weiteren Seeds/Arme/Epochen und keine neue Serie.
+Für die bekannte Kohorte 18.496 eligible Train- und 6.192 Validation-Zeilen
+vor Ort nachzählen und Identität binden; Teilbatches nicht unterschlagen.
+
+- Beide Pfade wirklich ausführen und messen. Keine Array-Epochenzeit aus
+  `Legacyzeit minus Inputzeit plus Arrayzeit` berechnen und als Messung ausgeben.
+- Primäre Epochen-Wallzeit: vollständige Trainingsbatches mit Optimizer-Updates
+  plus **genau der epochale Validierungsdurchlauf**. Zusätzliche finale MSE-/
+  Vorhersageauswertung, Best-State-Restore, Checkpoint-/Report-I/O und Setup
+  separat ausweisen; Gesamtjob-Wallzeit vollständig zusätzlich berichten.
+  Bestehende fachliche Abschlussprüfungen nicht für eine bessere Zahl streichen.
+- Gleiches normalisiertes Inputmanifest, Initialmodell, RNG-/Runtime-/Thread-
+  Einstellungen und gleiche Operationsfolge; Warmup und Cachingzustand offenlegen.
+  Durchläufe nicht gleichzeitig starten. Kein Batchgrößen-/AMP-/Worker-Tuning.
+- Neue private Berichte mit Code-/Source-/Semantikidentitäten, effektiven Caps,
+  tatsächlichen Batches/Zeilen, Phasenzeiten, GPU-Events, RSS/VRAM, Parität,
+  Prognose-/Metrikfehlern, Prozessstatus und Exitcodes sichern. Checkpoints/
+  Vorverarbeitung für Replay der neuen Probe erhalten; Originale unverändert.
+- Ressourcenlimits von Setup bis Report anwenden; eigener erfasster Prozess/
+  Supervisor, keine Auto-Retries, kein Beenden fremder Jobs oder PC-Shutdown.
+
+**Abschluss:** tatsächlichen Speedup als Verhältnis der beiden gemessenen
+Epochenzeiten ausgeben, aber bei einem Paar keine statistisch abgesicherte
+Stabilität behaupten. Wiederholungen sind ein weiterer begrenzter Auftrag.
+Input-Speedup, gemessener Epochen-Speedup und hochgerechnete Serienzeit getrennt
+berichten. Das Ergebnis ist eine Performance-Abnahme, kein Modellgütebeleg und
+keine automatische Freigabe für weitere Epochen, Sweeps oder Nachtjobs.
+
+### Qwen-Übergabe und Stopppunkte
+
+E → F → unabhängige Tests/Review → genehmigtes G → Budgetentscheidung →
+genehmigtes H → Ergebnisreview. Erst dann über weitere Optimierung/Forschung
+entscheiden. Zuständige Nachweise in einem neuen datierten Abschnitt von
+`PERF1_RESULTS.md` verlinken; frühere Messzahlen nicht rückwirkend umdeuten.
+
+Ein späterer Implementierungsauftrag kann E/F und kleine synthetische Tests
+gemeinsam freigeben. Der vorliegende Auftrag ändert **nur die Dokumentation**;
+er startet keine Implementierung oder reale Messung. Reale Fits, große Cache-
+Builds und Epochenprobe brauchen den dazu passenden expliziten Umfang und
+Budgets. Keine Installationen, Commits/Pushes, Deployments oder Dienste ableiten.
+
+## Historischer Ausgangsplan — 28. Dezember 2026
 
 ## Auftrag und Grenzen
 
