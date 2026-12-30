@@ -381,15 +381,126 @@ G-S2 maß Legacy *uncached* ~3,9 s/Schritt). Vor H entweder ein kleiner warmer
 Trainings-Kalibrierungs-Probe ODER ein konservatives Budget mit eingebauter
 Kalibrierung — dann explizite Freigabe. 
 
+### PERF-1H — echtes GPU-Epochen-Ausbau: Implementierung + `calibrate-only`-Befund — 30. Dezember 2026
+
+Der maßgebliche H-Vertrag ist [PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md)
+(H1 echter Runner über den vorhandenen `fit_v2_model`+`v2_evaluate`; H2 fixe
+Kalibrierung + Budgetgate; H3 Bericht `market-trader.serie1-perf1h-ab.v1` mit
+fixem Paritätsvertrag **Toleranz 0.0**; H4 RED-Tests). Getrennte Freigaben:
+Implementierung/Tests einerseits, realer Lauf (Pfade/Hardware/Modus/Caps)
+andererseits. 
+
+**Implementierung H1–H4 (Qwen, unabhängig verifiziert):** neue Dateien
+`perf1h_ab.py` / `serie1_perf1h_ab.py` / `test_perf1h_ab.py`; an
+`cnn_v2_training.py` nur ein additives keyword-only `phase_observer=None`
+(`None` ⇒ Pfad behaviourally identisch, bewiesen). Scope/Frozen sauber, Toleranz
+exakt 0.0 (kein Lockerungs-Knob), echte Wiederverwendung von
+`WarmLegacyRenderCache`/`fit_v2_model`/`v2_evaluate`, `--mode` Pflicht/kein
+Auto-Run-on-Import. Eigene Testläufe: `test_perf1h_ab` **37 passed / exit 0** +
+Begleitsuiten alle exit 0. Graphify aktualisiert (4676 Nodes; geänderte Dateien
+neu indexiert). 
+
+**Realer `calibrate-only`-Lauf auf cuda (Nobara, 30.12.; Caps 1800 s / 4096 RSS /
+4096 VRAM / 256 MiB Output; candles+ema50 · Seed 0 · Batch 32 · min_history 50):**
+Setup + Cache-Trust non-zirkulär **bit-exakt vs Refit**, Kohorte **bestätigt
+18496 Train / 6192 Val** (578 Train-/194 Val-Batches, letzter Val-Chunk 16),
+Render-Cache **560 Hits / 0 Misses / 0 Renders / 0 Writes**, Normalisierung
+single-pass auditiert. Das **Budgetgate passt locker**: benötigt ~444 s vs
+Restbudget ~1467 s (`fits_remaining_budget=true`, `stage_epochs_allowed=true`).
+Projektion pro Epoche aus 4 gemessenen warmen Schritten: **Legacy ~228 s vs Array
+~28 s (~8×)** — aber **nur Projektion**, keine gemessene volle Epoche, noch kein
+Speedup-Faktum. 
+
+**Befund (fail-closed, nicht umgangen):** Der Abschluss stoppte mit **Exit 4**
+(`status=failed`, `h_acceptance_passed=false`) — die echte-GPU-Beleg-Auswertung
+fand `event_timed_operations=0` („must be ≥ 1"). Root-Cause präzise:
+`_collect_gpu_evidence_for_h` zählt `event_timed_operations` **ausschließlich aus
+`phase_spans` wirklich ausgeführter Epoche-Records**; `calibrate-only` fährt
+bewusst keine Epochen ⇒ Zähler 0 ⇒ das (eigentlich für `paired-epoch` bestimmte)
+Evidenz-Siegel verweigert. Die Kalibrierungsschritte nutzten zwar echte
+`cuda.Event`+Synchronize, fließen aber nicht in diesen Zähler. Also
+**falsch-negativ für den nie-abzunehmenden Modus**; alles Substanzielle bestand.
+Code-seitig ist **`paired-epoch` nicht betroffen** (echte Epochen füllen
+`phase_spans` ⇒ Evidenz > 0; auf GPU noch nicht empirisch bestätigt). Bericht
+privat: `var/market-trader/experiments/perf1h-calibrate/perf1h_ab.json`. 
+
+**Offen (Entscheidung Andreas):** (a) `calibrate-only`-Evidenz-Zähler minimal
+fixen (+RED/GREEN-Test; `paired-epoch`-/Paritäts-/Caps-Siegel **unverändert**) +
+prüfen, dass der `paired-epoch`-Evidenz-Pfad sound ist → `calibrate-only` neu
+sauber → reale Epochen; oder (b) direkt `paired-epoch` (code-seitig vom Defekt
+unberührt; explizite Freigabe nötig). Kein Commit/Push ohne separate Freigabe. 
+
+**Fortsetzung — H0-Fix verifiziert + `paired-epoch`-Volllauf abgebrochen — 30. Dezember 2026:**
+
+Der offene Punkt wurde via **Auftrag H0** ([PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md) §H0)
+gelöst: modusspezifischer, wahrheitsgemäßer GPU-Nachweis in `perf1h_ab.py`
+(die Kalibrier-Mess-Spannen + echten Geräte-Zuordnungen des ausgeführten Modells /
+der verwendeten Tensoren werden erfasst, bevor die Wegwerf-Zustände entsorgt werden;
+Belege **phase-getrennt** `calibration` / `paired_epoch`; `event_timed_operations`
+nur aus tatsächlich abgeschlossenen Event-Spannen, nie aus Konstanten/Anforderung;
+Reihenfolge Kalibrier-Beleg → Budgetgate → echte Epochen erzwungen). **Unabhängig
+verifiziert:** Scope auf `perf1h_ab.py`+Test (Trainer `cnn_v2_training.py`
+**unverändert**, Diff-Stat identisch), Toleranz exakt 0.0 doppelt
+regression-gesichert, eigene Testläufe `test_perf1h_ab` **51 passed / exit 0** +
+Begleitsuiten alle exit 0; Graphify aktualisiert (4724 Nodes). Es blieben
+CPU-/Mock-Tests — der echte positive GPU-Nachweis sollte erst im Live-Lauf kommen. 
+
+Danach fuhr der **real freigegebene `paired-epoch`-Volllauf** auf cuda (identische
+Pfade/Recipe/Caps: 1800 s / 4096 MiB RSS / 4096 MiB VRAM / 256 MiB Output). Der
+Supervisor stoppte ihn **korrekt fail-closed per SIGKILL (Exit −9)**: der reale
+Volllauf riss den **RSS-Cap um ~3 %** (**Peak 4216,6 MiB > Cap 4096,0 MiB**). Kein
+Paritäts-/Beleg-/Gate-Defekt — nichts korruptiert, historischen Bericht unberührt;
+`collected=false` ist laut Bericht ausdrücklich nur **Abort-Folge, kein GPU-Defekt**.
+Aus den Artefakten ist die Peak-**Phase nicht lokalisierbar** (Harness loggt
+start/end-only; das Kind wurde vor dem Schreiben von Phasen-Records getötet).
+Kontext: `calibrate-only` peakte bei 1946 MiB (4 Schritte); eine Volle Epoche
+(578 Train-/194 Val-Batches je Backend + gespeicherte Zustände/Prognosen) bringt
+~+2,3 GB Working-Set dazu. Ob das inhärent oder im Harness vermeidbar ist, belegt
+erst ein profilierter Lauf. Bericht privat:
+`var/market-trader/experiments/perf1h-paired/perf1h_ab.json`. **Noch offen
+(Entscheidung Andreas; Cap-Erhöhung nur mit explizitem OK):** (A) RSS-Cap dezent +
+dokumentiert anheben (z.B. → 6144 MiB; VRAM-Cap bleibt 4096 — GPU-Peak in G-S2 nur
+~671 MiB) für schnellste echte Epochenzeiten; oder (B) speicher-profilitieren und
+dann auf ≤ 4096 MiB trimmen / einen begründeten konkreten Cap setzen. 
+
+**Auflösung via Auftrag H-M ([PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md) §H-M) — 30. Dezember 2026:** Die offene (A)/(B)-Frage wurde nicht als pauschale Cap-Erhöhung beantwortet, sondern über **Erst-Instrumentierung, dann evidenzbasierte Entscheidung**. **H-M1–M3 umgesetzt + unabhängig verifiziert:** atomare `progress.json`-Phasenmarker (Phase/Backend/Status, nur erreichte Arbeit, während des Laufs geflusht); ein `DurablePhaseObserver` **komponiert** den bestehenden `PhaseRecorder` (mit `progress_journal=None` bleibt der Pfad byte-identisch); ein Supervisor-**MemoryTelemetrySampler** beobachtet **nur den erfassten eigenen Child-PID** (starttime-Reuse-Schutz) und schreibt sekündlich `VmRSS/VmHWM/RssAnon/RssFile/RssShmem` + Host-`MemAvailable` aus `/proc/<pid>/status` nach `memory.jsonl` (`smaps_rollup` optional; fehlende Felder **`unavailable` statt 0**, Anon nie aus einer RSS-Differenz abgeleitet). Der **Abbruchbericht erhält Teil-Evidenz** (letzter Fortschritt + Speicher-Maxima/letzte beobachtete Phase/Backend) statt sie zu ersetzen; `status=aborted`/Nichtnull-Exit/`h_acceptance_passed=false` bleiben. Der geteilte Supervisor-Helfer `performance_probe.py` bekam **nur ein additives, verhaltensneutrales `observer=None`** (bei `None` identischer Pfad + Rückgabe-Dict; **Cap-/Wall-Enforcement-Logik unverändert**, nur ein entkoppelter `pre_kill`-Snapshot davor). Grenzen eingehalten: Toleranz exakt **0.0**, Trainer/frozen/historische Berichte (`perf1h-calibrate`, `perf1h-paired`) **unangetastet**, **kein Cap erhöht** (kein 6144), kein spekulativer Refactor. Eigene Testläufe (echte Exitcodes): `test_perf1h_ab` **64 passed**, `test_performance_probe` **77 passed / 1 skipped**, `test_perf1g_probe` **69 passed** — alle **exit 0**; Graphify aktualisiert (4812 Nodes). Es bleiben **CPU-/synthetische Tests** — der echte Speicher-/GPU-Nachweis entsteht erst im Live-Lauf. 
+
+**Verfeinerung via Auftrag H-MR ([PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md) §H-MR) — 30. Dezember 2026:** Vor dem echten H-M4-Diagnoselauf wurden **zwei Lücken** der H-M-Telemetrie geschlossen (kein Telemetrie-Neubau; Caps / Toleranz **0.0** / Trainer / frozen unverändert, **kein 6144-Cap**): 
+(1) **Kill-Priorität** — `_pre_kill_snapshot` ist im Pflicht-Modus (`observer_required`) ein No-Op, sodass zwischen festgestellter Cap-Verletzung und SIGKILL des eigenen Child-Prozessverbands **keine blockierende Diagnose-Arbeit** (Callback/Lock/Join/`proc`-Read/Flush/fsync) liegt; der Supervisor-Tick prüft `poll_failure()` **nach** den Cap-Prüfungen und setzt `telemetry_failure` nur wenn noch leer → **Cap bleibt primärer Abbruchgrund**, Telemetrie-Fehler nur ergänzend. 
+(2) **Pflichttelemetrie auf *Job*-ebene fail-closed** — der Supervisor-Vertrag ist **opt-in** (`observer_required=False` als verhaltensneutraler Default); im Pflicht-Modus wird der **Child-Start verweigert**, wenn Observer/`poll_failure()` fehlen, und ein PID-Bind-/Write-/8-MiB-Teilbudget-Fehler bricht den **eigenen laufenden Job** ab; `run_ab` prüft die Diagnose **nach** Child-Exit **und** nach Finalisierung **vor** dem Erfolgssiegel (`diagnosis_complete=False` kann nie als `completed` versiegelt werden; `failed`/`aborted` + stabiler Nichtnull-Exit + `h_acceptance_passed=false`). `poll_failure()` ist ein Plain-Read ohne I/O/Lock; fehlendes `smaps_rollup`/optionale PSS-Felder bleiben `unavailable` (kein künstlicher Fehler). Der geteilte Helfer `performance_probe.py` blieb additiv/verhaltensneutral (zusätzlicher `telemetry_failure`-Key **nur** im Pflicht-Modus). **Unabhängig verifiziert:** Scope sauber, Kill-Priorität + Tick-Reihenfolge im Code bestätigt, Toleranz exakt 0.0, historische Berichte unangetastet; eigene Testläufe (echte Exitcodes) `test_perf1h_ab` **78 passed**, `test_performance_probe` **77 passed / 1 skipped**, `test_perf1g_probe` **69 passed**, `--k hmr` **14 passed** — alle **exit 0**; Graphify aktualisiert (4864 Nodes). Es bleiben **CPU-/synthetische Tests** (RED gegen den Pre-Fix-Supervisor wurde demonstriert) — der echte GPU-/RAM-Nachweis entsteht erst im H-M4-Lauf. 
+
 ## 7. Not done / pending (separate approvals)
 
 - **PERF-1G-S is COMPLETE** (G-S1 scope-gate fix + G-S2 full multi-step proof +
   G-S3 warm-vs-warm reference verified on real GPU; see the §6 addenda). PERF-1G
   is fully validated; no further G-S work pending.
-- **H budget derivation (next):** warm INPUTS are verified bit-identical, but a
-  warm TRAINING-step time is not yet measured — derive the H budget via a small
-  warm-training calibration probe OR a conservative budget with built-in
-  calibration, then get explicit approval. **PERF-1H** stays locked until then.
+- **PERF-1H: H1–H4 built + H0 evidence-repair implemented & independently verified**
+  (tolerance 0.0, additive `phase_observer`, mode-specific truthful GPU evidence,
+  51 tests exit 0). `calibrate-only` produced calibration + budget-gate data
+  (projected Legacy ~228 s vs Array ~28 s per epoch — projection only, no measured
+  speedup yet). 
+- **The approved `paired-epoch` full run ABORTED (supervisor SIGKILL, Exit −9):
+  RSS peak 4216.6 MiB exceeded the 4096 MiB cap (~3 % over).** Fail-closed worked;
+  nothing corrupted; the peak-phase was not localizable from those artifacts. NO
+  measured epoch times / speedup / H acceptance yet.
+- **Resolution via H-M (Andreas):** instrument first, then decide on evidence — no
+  blanket cap raise. H-M1–M3 implemented & independently verified (additive,
+  behavior-neutral shared-helper observer; tolerance 0.0; historical reports intact;
+  perf1h 64 / performance_probe 77/1s / perf1g 69 exit 0; graph refreshed to 4812
+  nodes).
+- **Refinement H-MR (Andreas):** two pre-H-M4 diagnosis gates closed — kill-priority
+  (no blocking diagnostic work before SIGKILL) + job-level fail-closed mandatory
+  telemetry (opt-in `observer_required`; diagnosis re-checked before the success
+  seal). Implemented & independently verified (perf1h 78 / performance_probe 77/1s /
+  perf1g 69 + 14 §H-MR tests exit 0; graph 4864). CPU/synthetic only — not a GPU/RAM
+  proof. 
+- **Next (separately commissioned): H-M4** — an instrumented diagnosis run at the
+  UNCHANGED caps (1800 s / 4096 RSS / 4096 VRAM / 256 MiB output) that may abort at
+  the cap *by design* but now records which phase/backend peaks + the Anon/File
+  split (the ~2,54 GiB image-memmap residency is a hypothesis, not a proven leak).
+  From that evidence, propose a justified cap (or a small retention fix only for
+  PROVEN avoidable anon growth), then release the matching real H run explicitly.
+  No automatic 6144 cap. No commit/push without a separate go-ahead.
 - Deployment / wiring the array cache into the production sweep runner.
 - Z-scored cache for the `candles` arm + retiring the stale raw-EMA caches, when
   commissioned.
