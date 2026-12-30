@@ -27,8 +27,14 @@ Staged, fail-fast execution:
   parity: batch tensors (bit-exact by the PERF-1C/1F contract) and the
   resulting weight delta, within ``parity_tolerance`` (fixed BEFORE the
   run; default 0.0). GATES: parity error, cap violation, device surprise
-  or an untenable projection => STOP with a NON-ZERO exit; Stage 2 is
-  NEVER reached.
+  or an INFEASIBLE OUTSTANDING-SCOPE projection (PERF-1G-S1: the still-
+  outstanding bounded work — both backends x remaining fixed train
+  batches + short partial-batch validation + warmup + finalization +
+  pre-set reserve — conservatively projected against the REMAINING wall
+  budget after subtracting actually-elapsed setup+Stage-1 wall time)
+  => STOP with a NON-ZERO exit; Stage 2 is NEVER reached. A FULL-epoch
+  linear extrapolation is kept ONLY as a separate, clearly-labelled
+  NON-ABORT diagnostic (a full epoch keeps its own H budget, PERF-1H).
 * STAGE 2 (only if Stage 1 passes) — at most FOUR fixed training steps per
   backend (sequential, mirroring the trainer's mini-batch order) + a SHORT
   fixed validation pass INCLUDING a PARTIAL (uneven) last batch, measured
@@ -63,6 +69,30 @@ missing/incompatible cache is an ABORT — never a silent legacy fallback,
 never an automatic build. The legacy backend consumes the source bundle
 through the corrected ``V2Cache`` egress.
 
+PERF-1G-S3 WARM MEASUREMENT CONTRACT (added): ``--cache-state warm`` plus
+``--legacy-render-cache <dir>`` bind BOTH backends to their VERIFIED
+caches for the fair warm-vs-warm reference that PERF-1H must use:
+
+* legacy: the PRE-BUILT per-row render cache is opened STRICTLY
+  read-only (:class:`WarmLegacyRenderCache`) — entries are read through
+  the cache's own stable key derivation, validated, and the RAW pickle
+  numerics are normalized EXACTLY ONCE with the eligible-TRAIN stats at
+  egress (the corrected semantics; the old raw
+  ``ReadOnlyRenderCache`` adapter is NEVER served as normalized input).
+  A miss/wrong-source/tamper entry ABORTS: never a re-render, never a
+  write fallback, never an auto-build.
+* array: the verified NORMALIZED memmap cache (unchanged path:
+  ``open_array_cache`` + NON-CIRCULAR ``verify_cache_trust``).
+* ``--cache-adapter-check`` runs a SMALL commissioned selection check
+  (bit-identical inputs across both warm paths incl. a short validation
+  slice with a partial last batch) BEFORE any full epoch — no training
+  steps, no epoch, no cache build.
+
+Without the explicit warm contract the historical uncached diagnostic
+behaviour is preserved and clearly labelled: its single-step epoch
+extrapolation is NOT a measured epoch, NOT a warm-legacy prediction and
+MUST NOT become PERF-1H's budget basis or speedup denominator.
+
 Device: explicit ``--device`` (required). A cuda request while
 ``torch.cuda.is_available()`` is False RAISES — it is never silently
 downgraded to CPU, and a skipped/absent GPU is never a measurement. On a
@@ -90,6 +120,7 @@ import math
 import os
 import platform
 import resource
+import stat
 import sys
 import time
 from dataclasses import dataclass
@@ -102,13 +133,15 @@ import torch
 from market_trader.cnn_v2_model import CnnV2Model
 from market_trader.cnn_v2_training import (
     NUMERIC_SEMANTIC_VERSION, V2Cache, _batch_tensors, _causal_history_count,
-    _chunk_indices, _cohort_fingerprint, _LEARNING_RATE,
+    _chunk_indices, _cohort_fingerprint, _ema_vector, _LEARNING_RATE,
+    fit_numeric_zscore,
     INPUT_BACKEND_ARRAY, INPUT_BACKEND_LEGACY,
 )
 from market_trader.image_spec import input_signature
 from market_trader.performance_probe import (
-    ARMS, EXIT_CODE_MISSING_GPU_EVIDENCE, ProbeError, SourceBundle,
-    SpanTimer, _git_state, _utc_now, collect_gpu_evidence, sync_device,
+    ARMS, EXIT_CODE_MISSING_GPU_EVIDENCE, ProbeError,
+    ReadOnlyRenderCache, SourceBundle, SpanTimer, WarmCacheMissError,
+    _git_state, _utc_now, collect_gpu_evidence, sync_device,
     reset_gpu_peak_baseline, validate_gpu_evidence,
 )
 from market_trader.v2_array_cache import (
@@ -117,14 +150,21 @@ from market_trader.v2_array_cache import (
 
 REPORT_FORMAT = "market-trader.serie1-perf1g-probe.v1"
 
+# PERF-1G-S3 small-selection adapter-check report (its OWN versioned format
+# and file; the staged probe's report format/file stay unchanged):
+ADAPTER_CHECK_REPORT_FORMAT = \
+    "market-trader.serie1-perf1g-s3-adapter-check.v1"
+ADAPTER_CHECK_REPORT_FILE = "perf1g_s3_adapter_check.json"
+
 # Documented, stable exit codes for this probe (never exit 0 at a non-
 # completed status):
 EXIT_COMPLETED = 0        # both stages ran, all gates passed, report sealed
 EXIT_TECHNICAL_FAILURE = 1  # unexpected exception (documented, no retry)
 EXIT_VALIDATION = 2       # bad request / unavailable device / cache missing
                           # or REJECTED (incl. stale raw-EMA semantics)
-EXIT_STOPPED = 3          # stage gate (parity / device surprise / untenable
-                          # projection) or a cap violation -> STOP
+EXIT_STOPPED = 3          # stage gate (parity / device surprise /
+                          # infeasible outstanding-scope projection per
+                          # PERF-1G-S1) or a cap violation -> STOP
 # NOTE: a cuda run sealed WITHOUT genuine collected GPU evidence carries
 # performance_probe.EXIT_CODE_MISSING_GPU_EVIDENCE (= 4), propagated by
 # child AND supervisor — never replaced by 0.
@@ -142,6 +182,42 @@ MAX_WARMUP_STEPS = 4
 DEFAULT_PARITY_TOLERANCE = 0.0
 MAX_BATCH_SIZE = 4096
 DEFAULT_MIN_HISTORY = 50          # shared Serie-1 eligibility threshold
+
+# PERF-1G-S1 outstanding-scope feasibility gate policy. These are PRE-SET
+# conservative allowances (deliberate buffers), NOT measurements: they are
+# always strictly positive so a MISSING estimate basis is never silently
+# substituted as zero cost. The gate compares the conservatively-projected
+# REMAINING bounded work + finalization + reserve against the REMAINING wall
+# budget (= the EXISTING job wall limit minus actually-elapsed wall time
+# including source/stats/cache setup). The hard supervisor wall limit and the
+# RSS/VRAM/output caps are unrelated to these buffers and stay UNCHANGED.
+MIN_SCOPE_RESERVE_SECONDS = 15.0
+SCOPE_RESERVE_FRACTION = 0.05
+MIN_FINALIZATION_ESTIMATE_SECONDS = 10.0
+FINALIZATION_FRACTION = 0.02
+
+# ---------------------------------------------------------------------------
+# PERF-1G-S3 — explicit warm measurement contract constants
+# ---------------------------------------------------------------------------
+
+# The ONLY accepted explicit measurement contract. Anything else (including
+# an unknown spelling) is refused fail-closed; ABSENT means the historical
+# UNCACHED diagnostic mode, which is clearly labelled and may NEVER be used
+# as PERF-1H's budget basis or speedup denominator.
+CACHE_STATES = ("warm",)
+
+# Sanity bound per historical pickle entry (mirrors performance_probe's
+# _MAX_ENTRY_BYTES discipline: a render-cache entry is one rendered row).
+WARM_MAX_ENTRY_BYTES = 64 * 1024 * 1024
+
+# Bounds for the small commissioned adapter check (NO full epoch, NO big
+# build): the check consumes at most these rows per split.
+ADAPTER_CHECK_MAX_TRAIN_ROWS = 64
+ADAPTER_CHECK_MAX_VALIDATION_ROWS = 64
+
+# How many missing/partial preflight findings are listed verbatim in the
+# abort message (the COUNT is always complete).
+WARM_PREFLIGHT_REPORTED_FINDINGS = 20
 
 
 # ---------------------------------------------------------------------------
@@ -193,6 +269,12 @@ class Perf1gRequest:
     max_rss_mib: float
     max_vram_mib: float
     max_output_bytes: int
+    # PERF-1G-S3 explicit measurement contract (all optional at the dataclass
+    # level so historical callers keep working; validate_probe_request
+    # enforces the combinations fail-closed):
+    cache_state: str | None = None          # None | "warm"
+    legacy_render_cache: str | None = None  # required iff cache_state=="warm"
+    cache_adapter_check: bool = False       # run the small-selection check
 
 
 def validate_probe_request(**kwargs) -> Perf1gRequest:
@@ -251,6 +333,42 @@ def validate_probe_request(**kwargs) -> Perf1gRequest:
     if val_rows is not None:
         val_rows = _require_positive_int(val_rows, "stage2_validation_rows")
 
+    # ---- PERF-1G-S3 measurement-contract validation (fail-closed) --------
+    cache_state = kwargs.get("cache_state")
+    if cache_state is not None:
+        if not isinstance(cache_state, str) or cache_state not in CACHE_STATES:
+            raise ProbeError(
+                f"cache_state: expected one of {CACHE_STATES} (or None for "
+                f"the historical uncached diagnostic mode), got "
+                f"{cache_state!r}")
+    legacy_rc = kwargs.get("legacy_render_cache")
+    if legacy_rc is not None and (
+            not isinstance(legacy_rc, str) or not legacy_rc.strip()):
+        raise ProbeError("legacy_render_cache: expected a non-empty string "
+                         "path or None")
+    adapter_check = kwargs.get("cache_adapter_check", False)
+    if not isinstance(adapter_check, bool):
+        raise ProbeError("cache_adapter_check: expected a bool")
+    if cache_state == "warm":
+        if legacy_rc is None:
+            raise ProbeError(
+                "cache_state 'warm' REQUIRES --legacy-render-cache <dir>: "
+                "the warm contract binds the legacy backend to a PRE-BUILT, "
+                "source-verified render cache; refusing to run warm against "
+                "a re-rendering path (PERF-1G-S3)")
+    elif legacy_rc is not None:
+        raise ProbeError(
+            "--legacy-render-cache requires --cache-state warm: selecting "
+            "the legacy render cache WITHOUT the explicit warm measurement "
+            "contract is refused (ambiguous measurement semantics, "
+            "PERF-1G-S3)")
+    elif adapter_check:
+        raise ProbeError(
+            "--cache-adapter-check requires --cache-state warm plus "
+            "--legacy-render-cache <dir>: the adapter check verifies the "
+            "WARM contract on a small commissioned selection; refusing an "
+            "unbound check (PERF-1G-S3)")
+
     return Perf1gRequest(
         source_run=kwargs["source_run"], output_dir=kwargs["output_dir"],
         arm=arm, seed=int(seed), device=device,
@@ -265,7 +383,11 @@ def validate_probe_request(**kwargs) -> Perf1gRequest:
         max_vram_mib=_require_positive_number(kwargs["max_vram_mib"],
                                               "max_vram_mib"),
         max_output_bytes=_require_positive_int(kwargs["max_output_bytes"],
-                                               "max_output_bytes"))
+                                               "max_output_bytes"),
+        cache_state=cache_state,
+        legacy_render_cache=legacy_rc,
+        cache_adapter_check=adapter_check,
+    )
 
 
 def resolve_device(device: str) -> torch.device:
@@ -1165,6 +1287,919 @@ def open_verified_array_cache(request: Perf1gRequest):
 
 
 # ---------------------------------------------------------------------------
+# PERF-1G-S3 — WARM measurement contract: strictly read-only legacy render
+# cache adapter + fail-closed preflight + single-pass normalization audit
+# ---------------------------------------------------------------------------
+# The fair PERF-1H reference is WARM-Legacy vs WARM-Array under the SAME
+# current train-only z-score semantics. The legacy side therefore consumes
+# EXISTING, source-verified render-cache entries (the pre-built per-row
+# pickle cache) instead of the historical ``cache_dir=None`` re-render path:
+#
+# * ``WarmLegacyRenderCache`` wraps a ``V2Cache`` bound to the PRE-BUILT
+#   cache directory and serves each row through ``ReadOnlyRenderCache`` —
+#   the strictly read-only reader that ABORTS on any miss/invalid entry.
+#   It NEVER calls ``V2Cache.row`` (whose miss fallback would RENDER and
+#   WRITE) and never writes anything itself: ``renders``/``writes`` are
+#   structurally zero and reported as counters.
+# * The historical pickle entries hold the RAW ``(image, numeric, target)``
+#   triple. The adapter applies the eligible-TRAIN z-score EXACTLY ONCE at
+#   egress with stats fitted INDEPENDENTLY from the verified source (the
+#   same corrected semantics ``V2Cache.row`` implements — the old RAW
+#   ``ReadOnlyRenderCache`` output is never served as normalized input).
+# * ``preflight_legacy_render_cache`` lstat-verifies EVERY commissioned
+#   row's entry (exists, regular file, not a symlink, size-bounded) BEFORE
+#   any measurement: incomplete coverage (missing / wrong source / stale
+#   keys) is a hard ABORT — never a re-render, never a write fallback,
+#   never an auto-build. Bounded preparation of a missing cache is a
+#   SEPARATE decision, surfaced — not taken unilaterally.
+# * ``audit_legacy_numerics_single_pass`` proves, on the commissioned
+#   selection WITHOUT rendering: the stored numerics bit-match the EMA
+#   vectors recomputed from the verified source (raw, source-consistent —
+#   not pre-normalized, not wrong-source), the egress output bit-matches
+#   ``stats.apply(stored)`` EXACTLY ONCE, and double application differs
+#   (the double-normalization detector).
+
+class WarmLegacyRenderCache:
+    """STRICTLY READ-ONLY warm view over a PRE-BUILT legacy render cache.
+
+    Duck-types as the legacy backend input of
+    ``cnn_v2_training._batch_tensors`` (has ``row``, no ``batch_tensors``).
+    Every served row is a validated RAW pickle entry read through
+    ``ReadOnlyRenderCache`` (stable key derivation over cohort fingerprint
+    + row position + decision time + target bits + spec signature), with
+    the eligible-TRAIN z-score applied EXACTLY ONCE at egress. Any miss or
+    invalid entry raises :class:`~market_trader.performance_probe
+    .WarmCacheMissError` — the adapter NEVER renders, NEVER writes and
+    NEVER auto-builds; ``counters`` make that observable in reports.
+    """
+
+    def __init__(self, inner: V2Cache, *, reader: ReadOnlyRenderCache,
+                 zscore):
+        self._inner = inner
+        self._reader = reader
+        self._zscore = zscore
+        # Structurally zero: row() below has no render/write path at all.
+        # Reported verbatim so a run can PROVE no re-render/no write occurred.
+        self.renders = 0
+        self.writes = 0
+
+    # -- metadata delegation (cache-contract reporting / trust source) -----
+
+    @property
+    def row_count(self) -> int:
+        return self._inner.row_count
+
+    @property
+    def train_count(self) -> int:
+        return self._inner.train_count
+
+    @property
+    def excluded_count(self) -> int:
+        return self._inner.excluded_count
+
+    @property
+    def counters(self) -> dict:
+        out = dict(self._reader.counters)
+        out["renders"] = self.renders
+        out["writes"] = self.writes
+        return out
+
+    def numeric_zscore_stats(self):
+        return self._zscore
+
+    def train_rows(self):
+        return self._inner.train_rows()
+
+    def validation_rows(self):
+        return self._inner.validation_rows()
+
+    # -- row access: strict read + EXACTLY-ONCE normalization ---------------
+
+    def row(self, i: int):
+        """One row's MODEL-FACING input from the PRE-BUILT cache:
+        ``(image_flat, numeric, target)`` with the numeric EMA vector
+        train-only Z-SCORED exactly once. RAW entry missing/invalid =>
+        :class:`WarmCacheMissError` (fail closed; no render, no write)."""
+        image_flat, numeric, target = self._reader.get(i)
+        if self._zscore is not None and numeric:
+            return image_flat, self._zscore.apply(numeric), target
+        return image_flat, numeric, target
+
+    def read_raw_entry(self, i: int):
+        """The VALIDATED RAW (pre-normalization) entry — the audit seam used
+        by :func:`audit_legacy_numerics_single_pass` to prove the stored
+        values are the source-consistent RAW producer output (never served
+        as model-facing input; counted like any other strict read)."""
+        return self._reader.get(i)
+
+
+def preflight_legacy_render_cache(inner: V2Cache, *,
+                                  max_findings: int = WARM_PREFLIGHT_REPORTED_FINDINGS) -> dict:
+    """Fail-closed coverage preflight over EVERY commissioned row.
+
+    lstat-verifies each row's derived entry path (exists, REGULAR file,
+    not a symlink, size-bounded) WITHOUT deserializing or writing anything.
+    Incomplete coverage — a missing entry, a wrong-source/stale-key cache,
+    an oversize or irregular file — raises :class:`ProbeError` naming the
+    bounded-preparation-is-a-separate-decision rule; it is never silently
+    patched by re-rendering, writing or auto-building. Returns the coverage
+    proof (expected/present counts, finding samples) for the report.
+    """
+    if inner._disk_dir is None:
+        raise ProbeError("preflight requires a V2Cache bound to the "
+                         "PRE-BUILT render-cache directory")
+    root = Path(inner._disk_dir)
+    if root.is_symlink() or not root.is_dir():
+        raise ProbeError(
+            f"legacy render cache MISSING or not a plain directory: {root} — "
+            f"the warm contract requires a PRE-BUILT cache; bounded preparation "
+            f"is a SEPARATE decision (never an automatic build / re-render)")
+    findings = []
+    present = 0
+    expected = inner.row_count
+    for i in range(expected):
+        path = inner._disk_path(i)
+        try:
+            info = os.lstat(path)
+        except OSError:
+            findings.append({"index": i, "problem": "missing", "path": path})
+            continue
+        if stat.S_ISLNK(info.st_mode):
+            findings.append({"index": i, "problem": "symlink", "path": path})
+        elif not stat.S_ISREG(info.st_mode):
+            findings.append({"index": i, "problem": "not-regular-file",
+                             "path": path})
+        elif info.st_size > WARM_MAX_ENTRY_BYTES:
+            findings.append({"index": i, "problem": "oversize",
+                             "path": path, "bytes": info.st_size})
+        else:
+            present += 1
+    if findings:
+        listed = findings[:max_findings]
+        raise ProbeError(
+            f"legacy render cache INCOMPLETE for the commissioned selection: "
+            f"{len(findings)} of {expected} entries missing/invalid "
+            f"(first {len(listed)}: {listed}) — failing closed: NO re-render, "
+            f"NO write fallback, NO auto-build. A wrong-source/stale-key cache "
+            f"looks exactly like this. Bounded preparation of a complete cache "
+            f"is a SEPARATE decision (PERF-1G-S3); it is NOT taken here.")
+    return {
+        "cache_dir": str(root),
+        "entries_expected": expected,
+        "entries_present": present,
+        "findings_total": 0,
+        "method": ("lstat-only coverage sweep over the stable per-row key "
+                   "derivation (cohort fingerprint + position + decision time "
+                   "+ target bits + spec signature); no deserialization, no "
+                   "writes"),
+    }
+
+
+def fit_legacy_train_stats(source, rows, train_count: int, spec: dict):
+    """Fit the eligible-TRAIN z-score stats INDEPENDENTLY from the VERIFIED
+    SOURCE (non-circular: never echoed from a cache manifest). Timed by the
+    caller. Returns ``None`` for the EMA-free arm (nothing to normalize).
+    Fails closed on an empty train set / degenerate feature / unsupported
+    declared normalization mode (inside ``fit_numeric_zscore``)."""
+    periods = tuple(int(p) for p in spec.get("ema_periods", ()))
+    if not periods:
+        return None
+    return fit_numeric_zscore(source.candles, list(rows)[:train_count],
+                              periods, spec=spec)
+
+
+def open_warm_legacy_render_cache(request: Perf1gRequest, source, rows,
+                                  *, train_count: int, spec: dict):
+    """Open the PRE-BUILT legacy render cache STRICTLY read-only under the
+    WARM measurement contract and preflight FULL coverage.
+
+    Sequence (each step timed/separated by the caller via the returned
+    proof): directory discipline -> inner key-bound V2Cache view -> full
+    lstat coverage preflight (fail closed) -> eager eligible-TRAIN stats
+    fit from the verified source -> strictly read-only adapter. Raises
+    :class:`ProbeError`/``WarmCacheMissError`` on ANY incompleteness —
+    never re-renders, never writes, never auto-builds.
+    """
+    t_open = time.monotonic()
+    if not request.legacy_render_cache:
+        raise ProbeError("open_warm_legacy_render_cache requires the warm "
+                         "contract (--cache-state warm + --legacy-render-cache)")
+    cache_dir = Path(request.legacy_render_cache)
+    if cache_dir.is_symlink() or not cache_dir.is_dir():
+        raise ProbeError(
+            f"legacy render cache MISSING or not a plain directory: "
+            f"{cache_dir} — the warm contract (--cache-state warm + "
+            f"--legacy-render-cache) requires a PRE-BUILT cache; bounded "
+            f"preparation of one is a SEPARATE decision and is never taken "
+            f"unilaterally here (no re-render, no auto-build)")
+    inner = V2Cache(
+        rows, source.candles, spec, train_count=train_count,
+        cache_dir=str(cache_dir), cache_key=_cohort_fingerprint(source.candles))
+    preflight = preflight_legacy_render_cache(inner)
+    open_seconds = time.monotonic() - t_open
+    t_fit = time.monotonic()
+    zscore = fit_legacy_train_stats(source, rows, train_count, spec)
+    fit_seconds = time.monotonic() - t_fit
+    reader = ReadOnlyRenderCache(inner, max_entry_bytes=WARM_MAX_ENTRY_BYTES)
+    adapter = WarmLegacyRenderCache(inner, reader=reader, zscore=zscore)
+    proof = {
+        **preflight,
+        "open_and_preflight_seconds": round(open_seconds, 6),
+        "stats_fit_seconds": round(fit_seconds, 6),
+        "stats_applicable": zscore is not None,
+        "cohort_fingerprint": inner._cache_key,
+        "spec_signature": input_signature(spec),
+        "adapter": ("WarmLegacyRenderCache over ReadOnlyRenderCache: strict "
+                    "read-only; RAW entries normalized EXACTLY ONCE at egress "
+                    "with the source-fitted eligible-TRAIN stats"),
+    }
+    return adapter, inner, zscore, proof
+
+
+def crossbind_legacy_stats_to_array_manifest(zscore, array_cache) -> dict:
+    """Bit-exact cross-bind of the legacy egress stats against the stats
+    sealed into the (independently trust-verified) array cache manifest.
+
+    ``verify_cache_trust`` already proved the sealed stats bit-match a refit
+    over the CURRENT source's eligible TRAIN rows; this binds the VERY stats
+    object the legacy adapter normalizes with to that same record, catching
+    any mixed-commission risk (e.g. a render cache whose keys collide while
+    its source differs). Mismatch raises :class:`ProbeError` — fail closed,
+    no fallback.
+    """
+    prov = getattr(array_cache, "manifest", {}) or {}
+    sealed = (prov.get("provenance") or {}).get("numeric_normalization")
+    if zscore is None:
+        if sealed is not None:
+            raise ProbeError(
+                "crossbind: EMA-free arm but the array cache manifest seals "
+                "numeric_normalization statistics — inconsistent commission; "
+                "failing closed")
+        return {"applicable": False,
+                "reason": "EMA-free arm: nothing to normalize, nothing to bind"}
+    mine = zscore.to_manifest()
+    if sealed != mine:
+        raise ProbeError(
+            "crossbind FAILED: the eligible-TRAIN stats the legacy adapter "
+            "normalizes with do NOT bit-match the stats sealed into the "
+            "trust-verified array cache manifest — mixed/wrong cache or "
+            "stats provenance; failing closed (no fallback)")
+    return {
+        "applicable": True,
+        "bit_exact_match": True,
+        "mode": mine["mode"],
+        "statistic": mine["statistic"],
+        "fit_rows": mine["fit_rows"],
+        "periods": [int(entry["period"]) for entry in mine["stats"]],
+    }
+
+
+def _hex_values(values) -> list:
+    return [float(v).hex() for v in values]
+
+
+def audit_legacy_numerics_single_pass(adapter, *, source, rows, spec: dict,
+                                     indices, max_examples: int = 5) -> dict:
+    """Prove RAW-numerics-normalized-EXACTLY-ONCE on the given indices —
+    WITHOUT rendering anything.
+
+    Per audited index ``i`` (a position into ``rows``):
+
+    1. SOURCE CONSISTENCY (raw): the stored pickle numerics must
+       bit-match (float.hex) the EMA vector recomputed from the VERIFIED
+       source candles at the row's decision time — proving the entry holds
+       RAW source-consistent values, not pre-normalized data and not
+       wrong-source data. Targets must bit-match the source row too.
+    2. SINGLE PASS: the adapter's egress numerics must bit-match
+       ``stats.apply(stored_raw)`` EXACTLY — one application from raw.
+    3. DOUBLE-NORMALIZATION DETECTOR: applying the stats a SECOND time to
+       the egress output must DIFFER (reported as ``identity_stats`` when
+       the fitted stats happen to be an identity transform — flagged, not
+       a failure).
+
+    Image PIXELS are deliberately NOT re-verified here: pixel-level
+    verification would require rendering (cold work outside the warm
+    contract); entry identity is bound by the stable key derivation and
+    numerics/targets by this audit. Fails closed via the ``passed``
+    verdict; callers abort on ``passed is False``.
+    """
+    periods = tuple(int(p) for p in spec.get("ema_periods", ()))
+    stats = adapter.numeric_zscore_stats()
+    problems = []
+    examples = []
+    audited = 0
+    identity_stats = False
+    for i in indices:
+        if not 0 <= i < len(rows):
+            problems.append(f"audit index {i} out of range")
+            continue
+        row = rows[i]
+        stored_image, stored_numeric, stored_target = \
+            adapter.read_raw_entry(i)
+        audited += 1
+        # (1a) targets: stored bits vs verified source row bits
+        if _hex_values([stored_target]) != _hex_values(
+                [float(row.target_return)]):
+            problems.append(
+                f"audit[{i}]: stored target bits differ from the verified "
+                f"source row (wrong-source/tampered entry)")
+        # (1b) numerics: stored RAW values vs source-recomputed EMA vectors
+        if periods:
+            expected_raw = _ema_vector(source.candles, periods,
+                                       row.decision_at)
+            if _hex_values(stored_numeric) != _hex_values(expected_raw):
+                problems.append(
+                    f"audit[{i}]: stored numerics are NOT the RAW source EMA "
+                    f"vector (pre-normalized or wrong-source entry)")
+            # (2) single pass from raw at egress
+            emitted = adapter.row(i)[1]
+            if stats is not None:
+                expected_once = stats.apply(expected_raw)
+                if _hex_values(emitted) != _hex_values(expected_once):
+                    problems.append(
+                        f"audit[{i}]: egress numerics do NOT bit-match "
+                        f"stats.apply(stored_raw) EXACTLY ONCE (normalization "
+                        f"missing, doubled or altered)")
+                if stats is not None:
+                    twice = stats.apply(expected_once)
+                    if _hex_values(twice) == _hex_values(expected_once):
+                        identity_stats = True
+                    elif _hex_values(emitted) == _hex_values(twice):
+                        problems.append(
+                            f"audit[{i}]: egress numerics match the DOUBLE "
+                            f"application of the stats — double-normalized")
+        if len(examples) < max_examples:
+            examples.append({"index": i,
+                             "numeric_dim": len(stored_numeric),
+                             "image_len": len(stored_image)})
+    return {
+        "audited_rows": audited,
+        "requested_rows": len(list(indices)),
+        "source_consistency_checked": True,
+        "single_pass_checked": bool(periods and stats is not None),
+        "double_normalization_detector_active": bool(stats is not None),
+        "identity_stats_flagged": identity_stats,
+        "image_pixels_reverified": False,
+        "image_pixel_note": ("pixel-level re-verification would require "
+                             "rendering (cold work); warm contract binds "
+                             "entries via the stable key derivation and "
+                             "audits numerics/targets against the source"),
+        "examples": examples,
+        "problems": problems,
+        "passed": not problems,
+    }
+
+
+def compare_warm_batch_pair(legacy_batch, array_batch) -> dict:
+    """BIT-EXACT comparison of one legacy-vs-array batch pair (images,
+    numerics, targets + raw target bits). EXACTNESS is the contract — there
+    is deliberately NO tolerance knob here (the adapter check proves
+    identical inputs, not approximate ones)."""
+    li, ln, lt, lraw = legacy_batch
+    ai, an, at, araw = array_batch
+    problems = []
+    slots = (("images", li, ai), ("numerics", ln, an), ("targets", lt, at))
+    bitwise = {}
+    for name, left, right in slots:
+        if (left is None) != (right is None):
+            problems.append(f"presence differs across backends: {name}")
+            bitwise[name] = None
+            continue
+        if left is None:
+            bitwise[name] = None
+            continue
+        lc = left.detach().cpu()
+        rc = right.detach().cpu()
+        same_shape = tuple(lc.shape) == tuple(rc.shape) and lc.dtype == rc.dtype
+        equal = bool(same_shape
+                     and lc.contiguous().numpy().tobytes()
+                     == rc.contiguous().numpy().tobytes())
+        bitwise[name] = equal
+        if not equal:
+            err = _max_abs_err(left, right)
+            problems.append(f"{name} batch is NOT bit-identical across the "
+                            f"warm paths (max abs error {err})")
+    lraw_hex = _hex_values(lraw or [])
+    araw_hex = _hex_values(araw or [])
+    raw_equal = lraw_hex == araw_hex
+    if not raw_equal:
+        problems.append("raw target label bits differ across the warm paths")
+    return {
+        "bitwise_identical_by_slot": bitwise,
+        "raw_target_bits_identical": raw_equal,
+        "bit_identical": not problems,
+        "problems": problems,
+    }
+
+
+# ---------------------------------------------------------------------------
+# PERF-1G-S3 — SMALL commissioned selection adapter check (BEFORE any epoch)
+# ---------------------------------------------------------------------------
+# Mechanism for the Parent's real-GPU pre-H check: verifies BOTH warm cache
+# adapters deliver BIT-IDENTICAL inputs on a small deterministic selection
+# (train batches + a short validation slice INCLUDING a partial last batch),
+# audits single-pass normalization against the verified source, and proves
+# the legacy side consumed the PRE-BUILT render cache (counters: hits > 0,
+# misses == 0, renders == 0, writes == 0). NO training steps, NO model fit,
+# NO epoch, NO cache build — and it FAILS CLOSED on any miss/invalid entry
+# or any non-bitwise difference.
+
+def _adapter_check_selection(eligible_train, eligible_val, batch_size):
+    """Deterministic SMALL selection: evenly distributed train positions
+    (bounded) + a short validation slice whose LAST chunk is PARTIAL. Pure
+    function of the eligible row counts (same rule family as the probe's
+    fixed selections)."""
+    k_train = min(len(eligible_train),
+                  max(batch_size, 2 * batch_size),
+                  ADAPTER_CHECK_MAX_TRAIN_ROWS)
+    k_train = min(k_train, len(eligible_train))
+    if k_train < 1:
+        raise ProbeError("adapter check: no eligible train rows")
+    train_positions = _even_positions(len(eligible_train), k_train)
+    # Validation slice: batch_size + 1 rows when possible => chunks
+    # [batch_size, 1] => the PARTIAL last batch is explicit evidence.
+    k_val = min(len(eligible_val), batch_size + 1,
+                ADAPTER_CHECK_MAX_VALIDATION_ROWS)
+    if k_val < 2:
+        raise ProbeError(
+            f"adapter check: need >= 2 eligible validation rows for a "
+            f"PARTIAL-last-batch slice, only {len(eligible_val)} exist")
+    val_relative = _even_positions(len(eligible_val), k_val)
+    offset = len(eligible_train)
+    val_positions = [offset + j for j in val_relative]
+    train_chunks = [list(c) for c in _chunk_indices(train_positions,
+                                                    batch_size)]
+    val_chunks = [list(c) for c in _chunk_indices(val_positions, batch_size)]
+    if not val_chunks or len(val_chunks[-1]) >= batch_size:
+        raise ProbeError(
+            "adapter check: validation slice did NOT produce a PARTIAL last "
+            "batch; refusing to run without the contract requirement")
+    return {
+        "train_positions": train_positions,
+        "validation_positions": val_positions,
+        "train_chunk_sizes": [len(c) for c in train_chunks],
+        "validation_chunk_sizes": [len(c) for c in val_chunks],
+        "partial_last_validation_batch": True,
+        "selection_rule": ("even-floor distribution over the eligible rows "
+                           "(endpoints included, no duplicates); validation "
+                           "slice = batch_size+1 rows => explicit PARTIAL "
+                           "last batch; BOUNDED small selection"),
+    }
+
+
+def init_adapter_check_report(request: Perf1gRequest) -> dict:
+    spec = ARMS[request.arm]
+    return {
+        "format": ADAPTER_CHECK_REPORT_FORMAT,
+        "package": "PERF-1G-S3",
+        "status": "pending",
+        "exit_code": None,
+        "reason": None,
+        "started_utc": _utc_now(),
+        "finished_utc": None,
+        "kind": ("small commissioned selection cache-adapter check — runs "
+                 "BEFORE any full epoch; NOT an epoch comparison"),
+        "runs_training_steps": False,
+        "fits_model": False,
+        "builds_cache": False,
+        "is_full_epoch_or_h": False,
+        "provenance": {
+            "git": _git_state(),
+            "arm": request.arm,
+            "spec_signature": input_signature(spec),
+            "seed": request.seed,
+            "source_identities": None,
+            "array_cache_identity": None,
+            "numeric_semantic_version": NUMERIC_SEMANTIC_VERSION,
+        },
+        "environment": {
+            "python": platform.python_version(),
+            "torch": torch.__version__,
+            "device_requested": request.device,
+            "device_resolved": None,
+            "threads": torch.get_num_threads(),
+            "platform": platform.platform(),
+            # PERF-1G-S3 seal repair: seal_adapter_check_report subscripts
+            # this key (same name as gpu_evidence.torch_cuda_available and
+            # the main probe path's environment capture). Its absence made
+            # sealing raise an unhandled KeyError AFTER the check body had
+            # computed status/exit/reason — the child died before writing a
+            # sealed report. Captured here so the seal always finds it.
+            "torch_cuda_available": bool(torch.cuda.is_available()),
+        },
+        "measurement_contract": {
+            "cache_state": request.cache_state,
+            "legacy_input": ("PRE-BUILT render cache, strictly read-only "
+                             "(WarmLegacyRenderCache); RAW entries "
+                             "normalized EXACTLY ONCE at egress with the "
+                             "source-fitted eligible-TRAIN stats"),
+            "array_input": ("verified NORMALIZED memmap cache "
+                            "(open_array_cache + NON-CIRCULAR "
+                            "verify_cache_trust)"),
+            "application_warm_vs_os_file_cache": (
+                "'warm' here means the APPLICATION-level caches (render "
+                "pickle entries / array memmaps) are pre-built and consumed "
+                "read-only. It does NOT claim anything about the operating "
+                "system's file/page cache, whose state is uncontrolled here "
+                "and is neither cleared nor measured. NO system-wide cache "
+                "clearing was performed."),
+            "system_wide_cache_clearing_performed": False,
+            "warmup_policy": ("input-only comparison: no model/optimizer "
+                              "exists, therefore NO warmup steps are "
+                              "executed or needed; stated explicitly"),
+            "measurement_order": [
+                "source verification + eligibility recount",
+                "legacy render-cache open + FULL coverage preflight",
+                "eligible-TRAIN stats fit (independent, from source)",
+                "array cache open + NON-CIRCULAR trust verification",
+                "stats cross-bind legacy <-> array manifest (bit-exact)",
+                "single-pass normalization audit (no rendering)",
+                "bit-exact batch comparisons (incl. PARTIAL last batch)",
+                "finalization + report write",
+            ],
+        },
+        "caps": {
+            "limits": {
+                "max_wall_seconds": request.max_wall_seconds,
+                "max_rss_mib": request.max_rss_mib,
+                "max_vram_mib": request.max_vram_mib,
+                "max_output_bytes": request.max_output_bytes,
+            },
+            "hits": [],
+            "enforcement": ("checked fail-closed at every boundary; ANY "
+                            "violation stops the check with a NON-ZERO exit"),
+        },
+        "setup_phases": {},
+        "selection": None,
+        "normalization_audit": None,
+        "batch_comparisons": [],
+        "legacy_cache_counters": None,
+        "gpu_evidence": {
+            "requested_device": request.device,
+            "torch_cuda_available": bool(torch.cuda.is_available()),
+            "collected": False,
+            "collection_status": "never_attempted",
+            "collection_error": None,
+            "note": ("an absent/skipped GPU measurement is never a "
+                     "zero-second success; skipped is NOT GPU proof"),
+        },
+        "resources": {"peak_rss_mib": None, "output_bytes": None},
+        "totals": {
+            "setup_total_seconds": None,
+            "comparison_total_seconds": None,
+            "finalization_seconds": None,
+            "total_job_wall_seconds": None,
+            "separation_note": ("setup/trust/stats/cache-check time, the "
+                                "warm comparisons and finalization are "
+                                "reported SEPARATELY; the TOTAL job wall "
+                                "time is additionally reported explicitly"),
+        },
+    }
+
+
+def seal_adapter_check_report(report: dict, *, status: str, exit_code: int,
+                              reason, t_start: float) -> dict:
+    """Seal the adapter-check report with consistent status/exit code; a
+    cuda request can ONLY be sealed 'completed' with GENUINE collected GPU
+    evidence (mirrors seal_probe_report discipline; never exit 0 at a
+    non-completed status)."""
+    if status not in ("completed", "aborted", "failed", "skipped"):
+        raise ProbeError(f"seal_adapter_check_report: unknown status "
+                         f"{status!r}")
+    report["resources"]["peak_rss_mib"] = round(_current_rss_mib(), 1)
+    if report["environment"]["device_requested"] == "cuda":
+        evidence = report["gpu_evidence"]
+        problems = validate_gpu_evidence(evidence)
+        # Defensive read (PERF-1G-S3 seal repair): a MISSING/None flag is
+        # treated as cuda-unavailable, so a 'collected' claim without a
+        # proven environment flag still FAILS CLOSED (downgrade + documented
+        # non-zero code) instead of raising KeyError or passing as success.
+        if evidence.get("collected") and \
+                not report["environment"].get("torch_cuda_available"):
+            problems.append("evidence claims real collection but this "
+                            "process reports cuda_available=False")
+        evidence["problems"] = problems
+        measured_ok = bool(evidence.get("collected")) and not problems
+        if not measured_ok:
+            if status == "completed":
+                status = "failed"
+            note = ("gpu measurement lacks genuine collected evidence "
+                    f"(problems: {'; '.join(problems) or 'not collected'})")
+            reason = f"{reason}; {note}" if reason else note
+            if exit_code == 0 or exit_code < 0:
+                exit_code = EXIT_CODE_MISSING_GPU_EVIDENCE
+    report["status"] = status
+    report["exit_code"] = int(exit_code)
+    report["reason"] = reason
+    report["finished_utc"] = _utc_now()
+    report["totals"]["total_job_wall_seconds"] = round(
+        time.monotonic() - t_start, 6)
+    return report
+
+
+def _write_adapter_check_report(report: dict, output_dir: Path,
+                                request: Perf1gRequest):
+    """Atomic publish into the NEW private output dir under its OWN
+    versioned file name; NEVER overwrites historical reports; enforces the
+    output-byte cap fail-closed (compact notice fallback, then refusal)."""
+    path = output_dir / ADAPTER_CHECK_REPORT_FILE
+    if path.exists():
+        raise OSError(f"refusing to overwrite an existing adapter-check "
+                      f"report: {path}")
+    text = json.dumps(report, indent=2, sort_keys=True, default=str) + "\n"
+    size = len(text.encode("utf-8"))
+    if size > request.max_output_bytes:
+        report["status"] = "aborted"
+        report["exit_code"] = EXIT_STOPPED
+        report["reason"] = (f"adapter-check output grew past the cap: {size} "
+                            f"bytes > {request.max_output_bytes} bytes")
+        report["caps"]["hits"].append({
+            "cap": "max_output_bytes", "phase": "report_write",
+            "observed": size, "limit": request.max_output_bytes})
+        text = json.dumps(report, indent=2, sort_keys=True, default=str)
+        if len(text.encode("utf-8")) > request.max_output_bytes:
+            text = json.dumps({
+                "format": ADAPTER_CHECK_REPORT_FORMAT,
+                "status": report["status"],
+                "exit_code": report["exit_code"],
+                "reason": report["reason"],
+            }, indent=2, sort_keys=True) + "\n"
+            if len(text.encode("utf-8")) > request.max_output_bytes:
+                report["reason"] += "; even a compact notice exceeds the cap"
+                report["resources"]["output_bytes"] = 0
+                return report
+    output_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(output_dir, 0o700)
+    except OSError:
+        pass
+    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    os.replace(tmp, path)
+    report["resources"]["output_bytes"] = len(text.encode("utf-8"))
+    return report
+
+
+def run_cache_adapter_check(request: Perf1gRequest, *,
+                            source_provider=None,
+                            array_cache_provider=None) -> dict:
+    """Execute the SMALL commissioned selection adapter check and write its
+    OWN versioned report into the request's NEW private output directory.
+
+    Providers allow synthetic verification without real data. Returns the
+    sealed report. Every failure mode (missing/incomplete render cache,
+    wrong-source entries, trust failure, audit failure, any non-bitwise
+    batch difference, cap violation) is DOCUMENTED with status/reason/exit
+    code — never retried, never a silent fallback, never exit 0 at a
+    non-completed status.
+    """
+    report = init_adapter_check_report(request)
+    t_start = time.monotonic()
+    exit_code = EXIT_TECHNICAL_FAILURE
+    status = "failed"
+    reason = None
+    watcher = None
+    device = None
+    output_dir = Path(request.output_dir)
+    output_ready = False
+    warm_adapter = None
+    try:
+        if output_dir.exists() and (not output_dir.is_dir()
+                                    or any(output_dir.iterdir())):
+            raise ProbeError("output dir must be NEW and empty (private): "
+                             f"{output_dir}")
+        output_ready = True
+        # -- warm-contract guard: refuse to proceed WITHOUT the contract ---
+        if request.cache_state != "warm" or not request.legacy_render_cache:
+            raise ProbeError(
+                "adapter check REFUSES to proceed without the explicit warm "
+                "measurement contract (--cache-state warm + "
+                "--legacy-render-cache <dir>)")
+        device = resolve_device(request.device)
+        report["environment"]["device_resolved"] = str(device)
+        if device.type == "cuda" and torch.cuda.is_available():
+            reset_gpu_peak_baseline(device)
+        watcher = CapWatcher(request, t_start)
+        spec = ARMS[request.arm]
+        phases = report["setup_phases"]
+
+        # ---- SETUP: source verification + eligibility ---------------------
+        t0 = time.monotonic()
+        source = source_provider() if source_provider else \
+            _load_default_source(request)
+        report["provenance"]["source_identities"] = source.identities
+        if source.spec_signature != input_signature(spec):
+            raise ProbeError("source spec signature disagrees with the arm "
+                             "spec")
+        phases["source_verification_and_hashes"] = {
+            "seconds": time.monotonic() - t0,
+            "method": "verified source-run load (artifact identities + "
+                      "sha256) or injected synthetic provider",
+        }
+        t0 = time.monotonic()
+        min_history = max(request.min_history,
+                          max((int(p) for p in
+                               spec.get("ema_periods", ())), default=0))
+        eligible_train, eligible_val = _eligible_rows(source, min_history)
+        rows = eligible_train + eligible_val
+        phases["eligibility_recount"] = {
+            "seconds": time.monotonic() - t0,
+            "eligible_train": len(eligible_train),
+            "eligible_validation": len(eligible_val),
+            "min_history": min_history,
+        }
+
+        # ---- SETUP: legacy render cache open + FULL preflight + stats -----
+        t0 = time.monotonic()
+        warm_adapter, _inner, zscore, warm_proof = \
+            open_warm_legacy_render_cache(request, source, rows,
+                                          train_count=len(eligible_train),
+                                          spec=spec)
+        phases["legacy_render_cache_open_preflight_and_stats_fit"] = {
+            **warm_proof,
+            "seconds": time.monotonic() - t0,
+        }
+
+        # ---- SETUP: array cache open + NON-CIRCULAR trust ------------------
+        t0 = time.monotonic()
+        array_cache = array_cache_provider() if array_cache_provider \
+            is not None else open_verified_array_cache(request)
+        trust = verify_cache_trust(array_cache, _inner, spec,
+                                   min_history=min_history)
+        report["provenance"]["array_cache_identity"] = \
+            getattr(array_cache, "identity", None)
+        phases["array_cache_open_and_trust_verification"] = {
+            "seconds": time.monotonic() - t0,
+            "method": "open_array_cache (strict read-only, PERF-1F numeric "
+                      "semantics gate) + verify_cache_trust NON-CIRCULARLY "
+                      "against the verified source; NO auto-build, NO "
+                      "fallback",
+            "trust_verified": bool(trust.get("verified")),
+            "trust_checks": trust.get("checks"),
+        }
+
+        # ---- SETUP: bit-exact stats cross-bind -----------------------------
+        t0 = time.monotonic()
+        crossbind = crossbind_legacy_stats_to_array_manifest(zscore,
+                                                             array_cache)
+        phases["stats_crossbind_legacy_to_array_manifest"] = {
+            "seconds": time.monotonic() - t0, **crossbind,
+        }
+        watcher.check("setup")
+
+        # ---- Selection (deterministic, BEFORE any comparison) --------------
+        selection = _adapter_check_selection(eligible_train, eligible_val,
+                                             request.batch_size)
+        report["selection"] = selection
+
+        # ---- Single-pass normalization audit (NO rendering) ----------------
+        t0 = time.monotonic()
+        audit_indices = sorted(set(selection["train_positions"])
+                               | set(selection["validation_positions"]))
+        audit = audit_legacy_numerics_single_pass(
+            warm_adapter, source=source, rows=rows, spec=spec,
+            indices=audit_indices)
+        phases["normalization_audit_single_pass"] = {
+            "seconds": time.monotonic() - t0,
+            "audited_rows": audit["audited_rows"],
+            "passed": audit["passed"],
+        }
+        report["normalization_audit"] = audit
+        if not audit["passed"]:
+            raise ProbeError(
+                "adapter check: single-pass normalization/source audit "
+                f"FAILED: {'; '.join(audit['problems'])}")
+
+        # ---- Bit-exact batch comparisons (incl. PARTIAL last batch) --------
+        t_compare = time.monotonic()
+        timed_operations = 0
+        device_strings = []
+        comparison_tensors = []
+        chunks = [("train", c) for c in
+                  [list(cc) for cc in _chunk_indices(
+                      selection["train_positions"], request.batch_size)]]
+        chunks += [("validation", c) for c in
+                   [list(cc) for cc in _chunk_indices(
+                       selection["validation_positions"],
+                       request.batch_size)]]
+        for split, idxs in chunks:
+            with SpanTimer(device) as timer:
+                legacy_batch = _batch_tensors(
+                    warm_adapter, idxs, spec, with_raw_targets=True,
+                    device=device, backend=INPUT_BACKEND_LEGACY)
+            timed_operations += 1
+            with SpanTimer(device) as timer:
+                array_batch = _batch_tensors(
+                    array_cache, idxs, spec, with_raw_targets=True,
+                    device=device, backend=INPUT_BACKEND_ARRAY)
+            timed_operations += 1
+            comparison = compare_warm_batch_pair(legacy_batch, array_batch)
+            comparison.update({"split": split, "rows": len(idxs),
+                               "partial_last_batch":
+                                   bool(split == "validation"
+                                        and len(idxs) < request.batch_size),
+                               "seconds": timer.seconds,
+                               "timing_method": timer.timing_method})
+            report["batch_comparisons"].append(comparison)
+            for tensor in list(legacy_batch[:3]) + list(array_batch[:3]):
+                if tensor is not None:
+                    comparison_tensors.append(tensor)
+                    device_strings.append(str(tensor.device))
+            sync_device(device)
+            watcher.check(f"compare:{split}")
+            watcher.check_vram(f"compare:{split}", device)
+        report["totals"]["comparison_total_seconds"] = round(
+            time.monotonic() - t_compare, 6)
+        all_bit_identical = all(
+            c["bit_identical"] for c in report["batch_comparisons"])
+        if not all_bit_identical:
+            problems = [p for c in report["batch_comparisons"]
+                        for p in c["problems"]]
+            raise ProbeStopGate(
+                ["adapter check: warm paths are NOT bit-identical on the "
+                 "commissioned selection: " + "; ".join(problems)])
+
+        # ---- Legacy cache consumption PROOF (counters) ---------------------
+        report["legacy_cache_counters"] = warm_adapter.counters
+        counters = report["legacy_cache_counters"]
+        if counters["misses"] != 0 or counters["renders"] != 0 \
+                or counters["writes"] != 0 or counters["hits"] < 1:
+            raise ProbeStopGate(
+                [f"adapter check: legacy cache counters violate the warm "
+                 f"contract (hits={counters['hits']}, "
+                 f"misses={counters['misses']}, "
+                 f"renders={counters['renders']}, "
+                 f"writes={counters['writes']})"])
+
+        # ---- GPU evidence from the REAL tensors this check produced --------
+        if device.type == "cuda":
+            try:
+                evidence = collect_gpu_evidence(
+                    device, tensors=comparison_tensors,
+                    device_strings=device_strings,
+                    timed_operations=timed_operations)
+            except Exception as exc:
+                report["gpu_evidence"]["collection_status"] = \
+                    "collection_failed"
+                report["gpu_evidence"]["collection_error"] = \
+                    f"{type(exc).__name__}: {exc}"
+            else:
+                report["gpu_evidence"]["collections"] = [evidence]
+                report["gpu_evidence"].update(evidence)
+                report["gpu_evidence"]["collected"] = True
+                report["gpu_evidence"]["collection_status"] = "collected"
+                report["gpu_evidence"]["problems"] = \
+                    validate_gpu_evidence(report["gpu_evidence"])
+
+        report["setup_phases"] = phases
+        report["totals"]["setup_total_seconds"] = round(
+            sum(float(p.get("seconds", 0.0))
+                for p in phases.values()), 6)
+        status, exit_code = "completed", EXIT_COMPLETED
+    except ProbeCapExceeded as exc:
+        status, exit_code = "aborted", EXIT_STOPPED
+        reason = str(exc)
+        if watcher is not None:
+            report["caps"]["hits"].extend(watcher.hits)
+    except ProbeStopGate as exc:
+        status, exit_code = "failed", EXIT_STOPPED
+        reason = f"stopped at gate: {exc}"
+    except ProbeError as exc:
+        status, exit_code = "failed", EXIT_VALIDATION
+        reason = str(exc)
+    except (ArrayCacheError, WarmCacheMissError, ValueError) as exc:
+        status, exit_code = "failed", EXIT_VALIDATION
+        reason = f"{type(exc).__name__}: {exc}"
+    except Exception as exc:  # documented technical failure, never retried
+        status, exit_code = "failed", EXIT_TECHNICAL_FAILURE
+        reason = f"{type(exc).__name__}: {exc}"
+    if warm_adapter is not None and report["legacy_cache_counters"] is None:
+        report["legacy_cache_counters"] = warm_adapter.counters
+    # Timing separation even on failure paths: setup phases (source /
+    # eligibility / cache-open+preflight / stats / trust / crossbind /
+    # audit) vs the comparison span vs finalization; the TOTAL job wall
+    # time is reported additionally and explicitly by the seal below.
+    real_phases = {k: v for k, v in report["setup_phases"].items()
+                   if isinstance(v, dict)}
+    if real_phases:
+        report["totals"]["setup_total_seconds"] = round(
+            sum(float(p.get("seconds", 0.0)) for p in real_phases.values()),
+            6)
+    t_finalize = time.monotonic()
+    seal_adapter_check_report(report, status=status, exit_code=exit_code,
+                              reason=reason, t_start=t_start)
+    report["totals"]["finalization_seconds"] = round(
+        time.monotonic() - t_finalize, 6)
+    if output_ready:
+        try:
+            _write_adapter_check_report(report, output_dir, request)
+        except OSError as exc:
+            report["reason"] = (f"{report['reason']}; report write failed: "
+                                f"{exc}")
+    return report
+
+
+# ---------------------------------------------------------------------------
 # Stage runners
 # ---------------------------------------------------------------------------
 
@@ -1238,6 +2273,7 @@ def _new_stage1_section() -> dict:
         "parity": None,
         "problems": [],
         "projection": None,
+        "scope_feasibility": None,
         "gate": {"passed": None, "stage2_allowed": None},
         "phase_seconds": None,
     }
@@ -1456,6 +2492,7 @@ def _run_stage2(request, spec, device, common, caches, train_chunks,
 
 def init_report(request: Perf1gRequest) -> dict:
     spec = ARMS[request.arm]
+    warm = request.cache_state == "warm"
     return {
         "format": REPORT_FORMAT,
         "status": "pending",
@@ -1477,6 +2514,50 @@ def init_report(request: Perf1gRequest) -> dict:
                                "endpoints included, no duplicates; Stage-2 "
                                "train steps follow the trainer's sequential "
                                "mini-batch order from row 0"),
+        },
+        "measurement_contract": {
+            "package": "PERF-1G-S3",
+            "cache_state": request.cache_state,
+            "legacy_input": ("PRE-BUILT render cache consumed STRICTLY "
+                             "read-only (WarmLegacyRenderCache); RAW entries "
+                             "normalized EXACTLY ONCE at egress with the "
+                             "source-fitted eligible-TRAIN stats"
+                             if warm else
+                             "UNCACHED lazy V2Cache re-render path "
+                             "(historical diagnostic mode; cache_dir=None)"),
+            "array_input": ("verified NORMALIZED memmap cache "
+                            "(open_array_cache + NON-CIRCULAR "
+                            "verify_cache_trust)"),
+            "is_h_budget_basis": False,
+            "h_budget_note": (
+                "The ~2362 s / 39-min legacy figure from earlier G reports "
+                "was a SINGLE-STEP EXTRAPOLATION OF THE UNCACHED PATH — NOT "
+                "a measured epoch, NOT a warm-legacy prediction, and it MUST "
+                "NOT become PERF-1H's budget basis or speedup denominator. "
+                "PERF-1H's primary comparison is WARM-Legacy vs WARM-Array "
+                "under the same current train-only z-score semantics; its "
+                "budget must be derived from the appropriate warm path."
+                if not warm else
+                "This run measures the WARM contract explicitly; any "
+                "epoch-level projection below stays a clearly-labelled "
+                "NON-ABORT diagnostic and only PERF-1H's own commissioned "
+                "budget may use it."),
+            "application_warm_vs_os_file_cache": (
+                "'warm' denotes the APPLICATION-level caches (pre-built "
+                "render pickle entries / array memmaps) consumed read-only. "
+                "It says NOTHING about the operating system's file/page "
+                "cache, whose state is uncontrolled here. NO system-wide "
+                "cache clearing was performed."),
+            "system_wide_cache_clearing_performed": False,
+            "warmup_policy": ("warmup ONLY on disposable model/optimizer "
+                              "copies; never enters the comparison state"),
+            "measurement_order": [
+                "setup: source verification, eligibility, cache opens/preflight, trust, stats",
+                "stage 1: one real training step per backend + parity gate",
+                "outstanding-scope feasibility gate",
+                "stage 2: <=4 fixed steps per backend + short validation pass (incl. PARTIAL last batch)",
+                "GPU evidence + finalization + report write",
+            ],
         },
         "environment": {
             "python": platform.python_version(),
@@ -1676,6 +2757,239 @@ def _write_report(report: dict, output_dir: Path, request: Perf1gRequest):
 
 
 # ---------------------------------------------------------------------------
+# PERF-1G-S1 — outstanding-scope feasibility (bounded G scope, NOT an epoch)
+# ---------------------------------------------------------------------------
+
+def evaluate_outstanding_scope_feasibility(*, elapsed_wall_seconds,
+                                           wall_limit_seconds,
+                                           per_backend_step_total_seconds,
+                                           remaining_train_batches_per_backend,
+                                           validation_rows,
+                                           validation_chunk_count,
+                                           warmup_steps_per_backend,
+                                           backends):
+    """Conservatively project the STILL-OUTSTANDING bounded G scope against
+    the REMAINING wall budget (PERF-1G-S1; pure function, JSON-safe output).
+
+    Replaces the former "extrapolate ONE measured step to a FULL train epoch
+    and compare it with the SHORT probe wall budget" gate, which was
+    over-scoped: the bounded G probe never runs a full epoch. A full epoch
+    keeps its OWN separate H budget (PERF-1H) and its linear-extrapolation
+    figure is reported only as a separate, clearly-labelled NON-ABORT
+    diagnostic by the caller.
+
+    Scope evaluated (the ACTUAL remaining bounded work only):
+
+    * both commissioned input backends x the remaining fixed training
+      batches each (``remaining_train_batches_per_backend`` <= 4),
+    * the SHORT fixed validation pass incl. its PARTIAL last batch
+      (``validation_rows`` / ``validation_chunk_count``),
+    * the required warmup steps per backend (counted conservatively even
+      though the current Stage-2 path executes no extra warmup),
+    * finalization/report costs and a pre-set RESERVE (both PRE-SET,
+      always strictly positive allowances — never measurements, never zero).
+
+    Budget side: ``elapsed_wall_seconds`` is the ACTUALLY-elapsed total wall
+    time INCLUDING source/stats/cache setup (ONE monotonic span from run
+    start), subtracted ONCE from the EXISTING job wall limit. The projection
+    prices ONLY not-yet-executed work at the MEASURED Stage-1 per-step span
+    totals, so CPU setup time and GPU span times are never double-added.
+
+    Estimate bases: every remaining training batch, validation chunk and
+    warmup step is priced at its backend's MEASURED Stage-1 step total. A
+    validation chunk is forward-only (bounded by a full
+    forward+backward+optimizer step) and warmup is a full step, so this is a
+    conservative UPPER bound resting on a real measured basis. A
+    MISSING/invalid basis is NEVER substituted as zero cost: it yields an
+    explicit problem and a fail-closed STOP. Negative/missing elapsed time
+    or an invalid wall limit is likewise never treated as a go.
+
+    The returned dict carries scope, elapsed time, remaining budget, the
+    ACTUAL remaining batch/validation counts, the reserve, the remaining-
+    cost projection and the gate VERDICT — the caller MUST save it into the
+    report BEFORE raising any exception. The hard supervisor wall limit and
+    the RSS/VRAM/output caps are unrelated to this function and stay
+    UNCHANGED.
+    """
+    def _valid_positive_number(value):
+        return (isinstance(value, (int, float))
+                and not isinstance(value, bool)
+                and math.isfinite(float(value)) and float(value) > 0.0)
+
+    problems = []
+
+    elapsed_ok = (isinstance(elapsed_wall_seconds, (int, float))
+                  and not isinstance(elapsed_wall_seconds, bool)
+                  and math.isfinite(float(elapsed_wall_seconds))
+                  and float(elapsed_wall_seconds) >= 0.0)
+    if not elapsed_ok:
+        problems.append(
+            f"elapsed wall time is missing/invalid ({elapsed_wall_seconds!r}); "
+            "a negative or missing elapsed time is NEVER treated as a go")
+    elapsed_value = (float(elapsed_wall_seconds)
+                     if elapsed_ok and elapsed_wall_seconds is not None
+                     else None)
+    limit_ok = _valid_positive_number(wall_limit_seconds)
+    if not limit_ok:
+        problems.append(
+            f"job wall limit is missing/invalid ({wall_limit_seconds!r})")
+    limit_value = float(wall_limit_seconds) if limit_ok else None
+    remaining_budget = (limit_value - elapsed_value
+                        if (elapsed_ok and limit_ok
+                            and elapsed_value is not None
+                            and limit_value is not None) else None)
+
+    # --- counts: must be the ACTUAL remaining bounded scope ---------------
+    counts_ok = True
+    for name, value in (
+            ("remaining_train_batches_per_backend",
+             remaining_train_batches_per_backend),
+            ("validation_rows", validation_rows),
+            ("validation_chunk_count", validation_chunk_count)):
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            problems.append(
+                f"{name} is missing/invalid ({value!r}); refusing to "
+                "project an unknown scope")
+            counts_ok = False
+    if (isinstance(warmup_steps_per_backend, bool)
+            or not isinstance(warmup_steps_per_backend, int)
+            or warmup_steps_per_backend < 0):
+        problems.append(
+            f"warmup_steps_per_backend is missing/invalid "
+            f"({warmup_steps_per_backend!r})")
+        counts_ok = False
+
+    # --- measured unit bases (never zero-filled) --------------------------
+    unit_bases = {}
+    bases_ok = True
+    for backend in backends:
+        raw = (per_backend_step_total_seconds or {}).get(backend)
+        if _valid_positive_number(raw):
+            unit_bases[backend] = float(raw)
+        else:
+            bases_ok = False
+            unit_bases[backend] = None
+            problems.append(
+                f"missing/invalid measured Stage-1 step-time basis for "
+                f"backend {backend!r} ({raw!r}); a missing estimate basis "
+                "is NEVER substituted as zero cost")
+
+    # --- PRE-SET reserves/allowances (always strictly positive) -----------
+    observed = max(elapsed_value, 0.0) if elapsed_value is not None else 0.0
+    reserve = max(MIN_SCOPE_RESERVE_SECONDS,
+                  SCOPE_RESERVE_FRACTION * observed)
+    finalization = max(MIN_FINALIZATION_ESTIMATE_SECONDS,
+                       FINALIZATION_FRACTION * observed)
+
+    # --- conservative projection of the remaining work --------------------
+    per_backend_projection = {}
+    work_total = 0.0
+    for backend in backends:
+        unit = unit_bases[backend]
+        if unit is None or not counts_ok:
+            per_backend_projection[backend] = None
+            continue
+        steps = (remaining_train_batches_per_backend
+                 + validation_chunk_count
+                 + warmup_steps_per_backend)
+        cost = unit * steps
+        work_total += cost
+        per_backend_projection[backend] = {
+            "measured_step_total_seconds": round(unit, 6),
+            "remaining_train_batches": remaining_train_batches_per_backend,
+            "validation_chunks": validation_chunk_count,
+            "warmup_steps": warmup_steps_per_backend,
+            "projected_backend_seconds": round(cost, 6),
+        }
+    projection_known = bool(counts_ok and bases_ok)
+    required = (work_total + finalization + reserve) if projection_known \
+        else None
+
+    fits = bool(projection_known and required is not None
+                and elapsed_ok and limit_ok
+                and remaining_budget is not None
+                and remaining_budget >= 0.0
+                and required <= remaining_budget)
+
+    if not fits and not problems and required is not None \
+            and remaining_budget is not None:
+        problems.append(
+            f"outstanding bounded scope projects to {required:.3f}s "
+            f"(remaining work {work_total:.3f}s + finalization "
+            f"{finalization:.3f}s + reserve {reserve:.3f}s), which does NOT "
+            f"fit the remaining budget {remaining_budget:.3f}s (job wall "
+            f"limit {limit_value:.3f}s minus elapsed-with-setup "
+            f"{elapsed_value:.3f}s)")
+
+    return {
+        "gate": "outstanding-bounded-scope-vs-remaining-budget",
+        "package": "PERF-1G-S1",
+        "scope": {
+            "description": (
+                "STILL-OUTSTANDING bounded G scope only: both backends x "
+                "the ACTUAL remaining fixed train batches (<=4) + the short "
+                "fixed validation pass incl. the PARTIAL last batch + the "
+                "required warmup + finalization/report costs + a pre-set "
+                "reserve. NOT a full epoch."),
+            "backends": list(backends),
+            "remaining_train_batches_per_backend":
+                remaining_train_batches_per_backend,
+            "validation_rows": validation_rows,
+            "validation_chunk_count": validation_chunk_count,
+            "warmup_steps_per_backend": warmup_steps_per_backend,
+            "pricing": (
+                "every remaining batch/unit is priced at its backend's "
+                "MEASURED Stage-1 step total; forward-only validation "
+                "chunks and warmup steps are upper-bounded by a full "
+                "training step; NO full-epoch term is included"),
+        },
+        "budget": {
+            "job_wall_limit_seconds": limit_value,
+            "elapsed_wall_seconds_including_setup": elapsed_value,
+            "remaining_budget_seconds": (
+                round(remaining_budget, 6)
+                if remaining_budget is not None else None),
+            "note": (
+                "elapsed is ONE monotonic wall span from run start covering "
+                "source/stats/cache setup AND Stage 1; it is subtracted "
+                "ONCE from the EXISTING job wall limit — CPU setup time and "
+                "device span times are never double-added. The small "
+                "pre-run_probe child-startup gap is absorbed by the pre-set "
+                "reserve; the external supervisor enforces the HARD limit "
+                "independently and unchanged."),
+        },
+        "reserve_seconds": round(reserve, 6),
+        "reserve_policy": (
+            f"pre-set: max({MIN_SCOPE_RESERVE_SECONDS}, "
+            f"{SCOPE_RESERVE_FRACTION} x elapsed); never zero"),
+        "finalization_estimate_seconds": round(finalization, 6),
+        "finalization_policy": (
+            f"pre-set: max({MIN_FINALIZATION_ESTIMATE_SECONDS}, "
+            f"{FINALIZATION_FRACTION} x elapsed); covers Stage-2 GPU-evidence "
+            "collection, sealing and report write; never zero"),
+        "remaining_work_projection_seconds": {
+            "per_backend": per_backend_projection,
+            "total": round(work_total, 6) if projection_known else None,
+        },
+        "verdict": {
+            "fits_remaining_budget": fits,
+            "required_seconds": round(required, 6)
+            if required is not None else None,
+            "slack_seconds": (round(remaining_budget - required, 6)
+                              if (fits and required is not None
+                                  and remaining_budget is not None)
+                              else None),
+            "stage2_allowed": fits,
+        },
+        "problems": problems,
+        "hard_caps_note": (
+            "this gate does NOT modify the hard supervisor wall limit or "
+            "the RSS/VRAM/output caps; those remain enforced fail-closed "
+            "elsewhere, unchanged"),
+    }
+
+
+# ---------------------------------------------------------------------------
 # Orchestrator
 # ---------------------------------------------------------------------------
 
@@ -1686,17 +3000,31 @@ def run_probe(request: Perf1gRequest, *, source_provider=None,
     synthetic verification without real data; the defaults load the
     verified source run and open the pre-built arm cache.
 
+    PERF-1G-S3: with ``cache_state='warm'`` (+ ``legacy_render_cache``)
+    the LEGACY backend consumes the PRE-BUILT render cache STRICTLY
+    read-only (full coverage preflight, single-pass train-only
+    normalization, stats cross-bind) instead of the uncached re-render
+    path; with ``cache_adapter_check=True`` the SMALL commissioned
+    selection adapter check runs INSTEAD of the staged stages.
+
     Returns the sealed report. Aborts (gate, cap, cache, identity) are
     DOCUMENTED with status/reason/exit code — never retried, never a
     silent fallback, never exit 0 at a non-completed status.
     """
+    if request.cache_adapter_check:
+        return run_cache_adapter_check(request,
+                                       source_provider=source_provider,
+                                       array_cache_provider=array_cache_provider)
     report = init_report(request)
+    t_job_start = time.monotonic()
     exit_code = EXIT_TECHNICAL_FAILURE
     status = "failed"
     reason = None
     watcher = None
     device = None          # G-R1: safe references for the error path
     stage1_records = {}    # (assigned only once real work exists)
+    warm_adapter = None    # G-S3: set once the warm legacy adapter exists
+    warm_zscore = None     # G-S3: source-fitted eligible-TRAIN stats (warm)
     output_dir = Path(request.output_dir)
     output_ready = False
     try:
@@ -1731,25 +3059,58 @@ def run_probe(request: Perf1gRequest, *, source_provider=None,
                           max((int(p) for p in
                                spec.get("ema_periods", ())), default=0))
         eligible_train, eligible_val = _eligible_rows(source, min_history)
-        legacy_cache = V2Cache(
-            eligible_train + eligible_val, source.candles, spec,
-            train_count=len(eligible_train), cache_dir=None,
-            cache_key=_cohort_fingerprint(source.candles))
-        setup_phases["legacy_cache_construction"] = {
-            "seconds": time.monotonic() - t0,
-            "method": "lazy V2Cache over the eligible rows (corrected "
-                      "train-only z-score egress; renders on demand, no "
-                      "disk writes)",
-            "eligible_train": len(eligible_train),
-            "eligible_validation": len(eligible_val),
-            "min_history": min_history,
-        }
+        rows = eligible_train + eligible_val
+        if request.cache_state == "warm":
+            # PERF-1G-S3 WARM CONTRACT: the legacy backend consumes the
+            # PRE-BUILT render cache STRICTLY read-only — full coverage
+            # preflight (fail closed on ANY miss/wrong-source/stale entry:
+            # no re-render, no write fallback, no auto-build), stats fitted
+            # INDEPENDENTLY from the verified source, RAW numerics
+            # normalized EXACTLY ONCE at egress.
+            warm_adapter, _legacy_inner, warm_zscore, warm_proof = \
+                open_warm_legacy_render_cache(request, source, rows,
+                                              train_count=len(eligible_train),
+                                              spec=spec)
+            legacy_cache = warm_adapter
+            setup_phases["legacy_render_cache_open_preflight_and_stats_fit"] = {
+                **warm_proof,
+                "seconds": time.monotonic() - t0,
+                "method": "STRICTLY read-only open of the PRE-BUILT render "
+                          "cache (WarmLegacyRenderCache over "
+                          "ReadOnlyRenderCache): FULL lstat coverage "
+                          "preflight over every commissioned row, then "
+                          "independent eligible-TRAIN stats fit from the "
+                          "verified source; RAW entries normalized EXACTLY "
+                          "ONCE at egress; NO re-render / NO write fallback "
+                          "/ NO auto-build on any incompleteness",
+            }
+        else:
+            # Historical UNCACHED diagnostic path (clearly labelled; its
+            # figures are NOT the warm H reference and NOT a budget basis).
+            legacy_cache = V2Cache(
+                rows, source.candles, spec,
+                train_count=len(eligible_train), cache_dir=None,
+                cache_key=_cohort_fingerprint(source.candles))
+            setup_phases["legacy_cache_construction"] = {
+                "seconds": time.monotonic() - t0,
+                "method": "lazy V2Cache over the eligible rows (corrected "
+                          "train-only z-score egress; renders on demand, no "
+                          "disk writes) — UNCACHED DIAGNOSTIC MODE, not the "
+                          "warm H reference",
+                "eligible_train": len(eligible_train),
+                "eligible_validation": len(eligible_val),
+                "min_history": min_history,
+            }
         t0 = time.monotonic()
         if array_cache_provider is not None:
             array_cache = array_cache_provider()
         else:
             array_cache = open_verified_array_cache(request)
-        trust = verify_cache_trust(array_cache, legacy_cache, spec,
+        # G-S3: trust verification re-derives the expectation from the
+        # SOURCE — in warm mode that is the inner key-bound V2Cache view of
+        # the eligible rows (the adapter itself carries no row objects).
+        trust_source = getattr(legacy_cache, "_inner", legacy_cache)
+        trust = verify_cache_trust(array_cache, trust_source, spec,
                                    min_history=min_history)
         report["provenance"]["array_cache_identity"] = \
             getattr(array_cache, "identity", None)
@@ -1762,6 +3123,16 @@ def run_probe(request: Perf1gRequest, *, source_provider=None,
             "trust_verified": bool(trust.get("verified")),
             "trust_checks": trust.get("checks"),
         }
+        if request.cache_state == "warm":
+            # Bit-exact cross-bind of the stats the LEGACY adapter
+            # normalizes with against the stats sealed into the
+            # trust-verified ARRAY manifest (mixed-commission guard).
+            t_cb = time.monotonic()
+            crossbind = crossbind_legacy_stats_to_array_manifest(
+                warm_zscore, array_cache)
+            setup_phases["legacy_stats_crossbind_to_array_manifest"] = {
+                "seconds": time.monotonic() - t_cb, **crossbind,
+            }
         watcher.check("setup")
         report["execution"]["stages_reached"].append("setup")
 
@@ -1805,6 +3176,30 @@ def run_probe(request: Perf1gRequest, *, source_provider=None,
         report["provenance"]["stage2_train_chunk_sizes"] = \
             [len(c) for c in train_chunks]
         report["provenance"]["stage2_validation_rows"] = val_rows
+        # PERF-1G-S3 (warm contract): prove RAW-numerics-normalized-
+        # EXACTLY-ONCE on EVERY index this probe will consume — stored
+        # values bit-match the source-recomputed RAW EMA vectors, egress
+        # bit-matches stats.apply(raw) once, double application differs.
+        # No rendering; fails closed (validation-class) on any mismatch.
+        if request.cache_state == "warm":
+            t_audit = time.monotonic()
+            consumed = sorted(
+                set(stage1_positions)
+                | {i for chunk in train_chunks for i in chunk}
+                | set(val_indices))
+            audit = audit_legacy_numerics_single_pass(
+                warm_adapter, source=source, rows=rows, spec=spec,
+                indices=consumed)
+            report["normalization_audit"] = audit
+            if not audit["passed"]:
+                raise ProbeError(
+                    "warm contract: single-pass normalization/source audit "
+                    f"FAILED: {'; '.join(audit['problems'])}")
+            setup_phases["single_pass_normalization_audit"] = {
+                "seconds": time.monotonic() - t_audit,
+                "audited_rows": audit["audited_rows"],
+                "passed": True,
+            }
 
         common = CommonInitialState(spec, request.seed, device)
 
@@ -1838,47 +3233,111 @@ def run_probe(request: Perf1gRequest, *, source_provider=None,
             # serialized above; mark the gate honestly and STOP (Stage 2 is
             # never reached). Even WITH genuine GPU proofs the run stays
             # failed with a non-zero exit code.
-            stage1_section["gate"] = {"passed": False,
-                                      "stage2_allowed": False,
-                                      "problems": stage1_problems}
+            stage1_section["gate"] = {
+                "passed": False,
+                "parity_passed": False,
+                "scope_feasibility_passed": None,
+                "stage2_allowed": False,
+                "problems": stage1_problems,
+            }
             raise ProbeStopGate(stage1_problems)
-        # Projection gate (untenable => STOP before Stage 2): linear
-        # extrapolation of the measured per-step total to one full train
-        # epoch per backend, compared against the wall budget.
+        # ---- PERF-1G-S1 outstanding-scope feasibility gate ---------------
+        # The former gate extrapolated ONE measured step to a FULL train
+        # epoch and halted when that exceeded the SHORT probe wall budget —
+        # over-scoped: the bounded G probe never runs a full epoch, and a
+        # full epoch keeps its OWN separate H budget (PERF-1H). Instead the
+        # STILL-OUTSTANDING bounded scope is evaluated: both backends x the
+        # ACTUAL remaining fixed train batches + the short partial-batch
+        # validation pass + the required warmup + finalization/report costs
+        # + a pre-set reserve, checked against the REMAINING budget
+        # (= the EXISTING job wall limit minus the actually-elapsed wall
+        # time INCLUDING source/stats/cache setup — one monotonic span from
+        # run start; setup wall and device span times are never double-
+        # added). The hard supervisor wall limit and the RSS/VRAM/output
+        # caps stay UNCHANGED and are enforced independently elsewhere.
+        elapsed_wall_seconds = time.monotonic() - watcher.t_start
+        feasibility = evaluate_outstanding_scope_feasibility(
+            elapsed_wall_seconds=elapsed_wall_seconds,
+            wall_limit_seconds=request.max_wall_seconds,
+            per_backend_step_total_seconds={
+                backend: ((stage1_records.get(backend) or {})
+                          .get("timing") or {}).get("total_seconds")
+                for backend in (INPUT_BACKEND_LEGACY, INPUT_BACKEND_ARRAY)},
+            remaining_train_batches_per_backend=len(train_chunks),
+            validation_rows=val_rows,
+            validation_chunk_count=len(list(_chunk_indices(
+                val_indices, request.batch_size))),
+            warmup_steps_per_backend=request.warmup_steps,
+            backends=(INPUT_BACKEND_LEGACY, INPUT_BACKEND_ARRAY))
+        # G-S1: scope, elapsed time, remaining budget, the ACTUAL remaining
+        # batch/validation counts, reserve, projection and VERDICT are saved
+        # into the report BEFORE any exception is raised.
+        stage1_section["scope_feasibility"] = feasibility
+        # Full-epoch figure: kept ONLY as a SEPARATE, clearly-labelled
+        # NON-ABORT diagnostic (its scope/assumptions travel with it); it is
+        # NEVER by itself an abort reason for the short bounded probe.
         batches_per_epoch = max(1, math.ceil(len(eligible_train)
                                              / request.batch_size))
-        projections = {}
+        epoch_diagnostics = {}
         for backend in (INPUT_BACKEND_LEGACY, INPUT_BACKEND_ARRAY):
             per_step = stage1_records[backend]["timing"]["total_seconds"]
-            projected = per_step * batches_per_epoch
-            projections[backend] = {
+            epoch_diagnostics[backend] = {
                 "measured_step_total_seconds": per_step,
                 "batches_per_epoch_projected": batches_per_epoch,
-                "projected_epoch_seconds_linear": projected,
-                "wall_budget_seconds": request.max_wall_seconds,
-                "tenable": projected <= request.max_wall_seconds,
+                "projected_epoch_seconds_linear": per_step * batches_per_epoch,
+                "exceeds_short_probe_wall_budget":
+                    per_step * batches_per_epoch > request.max_wall_seconds,
             }
-        untenable = [(name, p) for name, p in projections.items()
-                     if not p["tenable"]]
-        if untenable:
-            raise ProbeStopGate([
-                f"untenable projection for backend {name!r}: one full "
-                f"train epoch projects to "
-                f"{p['projected_epoch_seconds_linear']:.1f}s > the wall "
-                f"budget {request.max_wall_seconds}s"
-                for name, p in untenable])
+        stage1_section["projection"] = {
+            "role": "separate NON-ABORT diagnostic (PERF-1G-S1)",
+            "is_abort_criterion": False,
+            "scope_and_assumptions": [
+                "LINEAR extrapolation of ONE measured Stage-1 step to one "
+                "FULL train epoch per backend — a HYPOTHETICAL figure, NOT "
+                "the commissioned bounded probe scope",
+                ("the legacy path here consumes the PRE-BUILT render cache "
+                 "WARM (strictly read-only, single-pass normalization), so "
+                 "this is a WARM single-step extrapolation — still NOT a "
+                 "measured epoch and NOT a throughput claim; PERF-1H's "
+                 "budget must come from its own commissioned warm-vs-warm "
+                 "measurement"
+                 if request.cache_state == "warm" else
+                 "the legacy path here renders UNCACHED (cache_dir=None), so "
+                 "this is an uncached single-step extrapolation — NOT a "
+                 "measured epoch, NOT a warm-cache forecast, NOT a "
+                 "throughput claim, and NEVER PERF-1H's budget basis or "
+                 "speedup denominator"),
+                "a full epoch keeps its OWN separate H budget (PERF-1H); "
+                "exceeding the short probe wall budget is NEVER by itself "
+                "an abort reason for the bounded G probe",
+            ],
+            "batches_per_epoch_projected": batches_per_epoch,
+            "per_backend": epoch_diagnostics,
+        }
+        if not feasibility["verdict"]["fits_remaining_budget"]:
+            # Stage-1 PARITY passed (checked above) but the OUTSTANDING
+            # bounded scope does not fit the remaining budget: STOP before
+            # Stage 2 with records/proofs preserved and a NON-ZERO exit.
+            stage1_section["gate"] = {
+                "passed": False,
+                "parity_passed": True,
+                "scope_feasibility_passed": False,
+                "stage2_allowed": False,
+                "problems": feasibility["problems"],
+            }
+            raise ProbeStopGate(feasibility["problems"])
         # G-R1: the section was attached BEFORE the measurements and every
         # backend record + the parity comparison were serialized into it
-        # progressively; here we only finalize the SUCCESS fields.
+        # progressively; here we only finalize the SUCCESS fields. Stage-1
+        # PARITY and remaining-probe FEASIBILITY are reported SEPARATELY.
         stage1_section["executed"] = True
-        stage1_section["projection"] = {
-            "assumptions": ["linear extrapolation of ONE measured step "
-                            "to a full epoch; diagnostic gate only, "
-                            "NOT a throughput claim"],
-            "per_backend": projections,
+        stage1_section["gate"] = {
+            "passed": True,
+            "parity_passed": True,
+            "scope_feasibility_passed": True,
+            "stage2_allowed": True,
+            "problems": [],
         }
-        stage1_section["gate"] = {"passed": True,
-                                  "stage2_allowed": True}
 
         # ---- STAGE 2 (ONLY because Stage 1 passed): <=4 fixed steps +
         #      SHORT validation pass incl. a PARTIAL last batch ----------
@@ -1962,8 +3421,46 @@ def run_probe(request: Perf1gRequest, *, source_provider=None,
     report["setup"]["total_seconds"] = round(
         sum(float(p.get("seconds", 0.0))
             for p in report["setup"]["phases"].values()), 6)
+    # PERF-1G-S3: warm-cache consumption PROOF (counters prove the legacy
+    # backend read the PRE-BUILT render cache: hits > 0, misses == 0,
+    # renders == 0, writes == 0) and SEPARATE + EXPLICIT totals: setup /
+    # trust / stats / cache-check phases, warm training & validation spans,
+    # and the TOTAL job wall time reported additionally and explicitly.
+    if warm_adapter is not None:
+        report["legacy_cache_counters"] = warm_adapter.counters
+    s1 = report.get("stage1") or {}
+    s2 = report.get("stage2") or {}
+    report["timing_summary"] = {
+        "setup_phases_seconds": {
+            name: phase.get("seconds")
+            for name, phase in report["setup"]["phases"].items()},
+        "setup_total_seconds": report["setup"]["total_seconds"],
+        "stage1_phase_seconds": s1.get("phase_seconds"),
+        "stage2_phase_seconds_incl_validation": s2.get("phase_seconds"),
+        "stage2_validation_seconds_per_backend": {
+            backend: (record.get("validation") or {}).get("seconds")
+            for backend, record in (s2.get("backends") or {}).items()},
+        "finalization_note": ("sealing + report write are bounded by the "
+                              "hard caps and included in the total job wall "
+                              "time below"),
+        "finalization_seconds": None,
+        "total_job_wall_seconds": None,
+        "separation_note": ("setup/trust/stats/cache-check time, warm "
+                            "training & validation spans and finalization "
+                            "are reported SEPARATELY; the TOTAL job wall "
+                            "time (one monotonic span from run start to "
+                            "seal) is additionally reported explicitly"),
+    }
+    t_finalize_start = time.monotonic()
     seal_probe_report(report, status=status, exit_code=exit_code,
                       reason=reason)
+    # Finalization span + total job wall time are refreshed AFTER sealing
+    # so the serialized report carries them explicitly (seal/write costs
+    # stay inside the hard caps and inside the reported total).
+    report["timing_summary"]["finalization_seconds"] = round(
+        time.monotonic() - t_finalize_start, 6)
+    report["timing_summary"]["total_job_wall_seconds"] = round(
+        time.monotonic() - t_job_start, 6)
     # Only write into a verified-NEW output dir: a rejected request (or an
     # unavailable GPU) must NEVER drop a report into someone else's dir.
     if output_ready:

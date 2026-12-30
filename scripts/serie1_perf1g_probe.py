@@ -28,7 +28,19 @@ Usage (ap3 torch venv, from the repo root):
       --max-output-bytes B \
       [--batch-size 32] [--stage2-steps 4] [--warmup-steps 1] \
       [--parity-tolerance 0.0] [--min-history 50] \
-      [--stage2-validation-rows N]
+      [--stage2-validation-rows N] \
+      [--cache-state warm] [--legacy-render-cache <pre-built-dir>] \
+      [--cache-adapter-check]
+
+PERF-1G-S3 measurement contract: ``--cache-state warm`` +
+``--legacy-render-cache <dir>`` bind the LEGACY backend to the PRE-BUILT
+render cache (strictly read-only; single-pass train-only normalization;
+fail-closed preflight — no re-render/write/auto-build) for the fair
+WARM-vs-WARM PERF-1H reference. ``--cache-adapter-check`` runs the SMALL
+commissioned selection adapter check instead of the staged stages. Env
+fallbacks: SERIE1_PERF1G_CACHE_STATE / SERIE1_PERF1G_LEGACY_RENDER_CACHE /
+SERIE1_PERF1G_CACHE_ADAPTER_CHECK. Without the warm contract the historical
+UNCACHED diagnostic mode is preserved and clearly labelled.
 
 Intended real-run configuration (accepted as args, NOT hardcoded; env
 fallbacks shown below may supply the data-path values):
@@ -40,8 +52,8 @@ Documented, stable exit codes (never exit 0 at a non-completed status):
   0  completed (both stages ran, all gates passed, report sealed)
   1  technical failure (documented, no retry)
   2  validation / unavailable device / cache missing or REJECTED
-  3  stopped at a stage gate (parity / device surprise / untenable
-     projection) or a cap violation
+  3  stopped at a stage gate (parity / device surprise / infeasible
+     OUTSTANDING-SCOPE projection per PERF-1G-S1) or a cap violation
   4  a cuda run sealed WITHOUT genuine collected GPU evidence
      (perf1g_probe.EXIT_* propagated by child AND supervisor)
 
@@ -80,6 +92,11 @@ def _propagate_exit(status: str, code) -> int:
     if isinstance(code, int) and not isinstance(code, bool) and code > 0:
         return code
     return g.EXIT_TECHNICAL_FAILURE
+
+
+def _env_flag(name: str) -> bool:
+    """Truthiness for boolean env fallbacks (empty/0/false are OFF)."""
+    return os.environ.get(name, "").strip().lower() not in ("", "0", "false")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -156,6 +173,41 @@ def build_parser() -> argparse.ArgumentParser:
                              "4*batch_size)); the window is guaranteed to "
                              "end in a PARTIAL (uneven) last batch or the "
                              "probe refuses to run")
+    # PERF-1G-S3 explicit measurement contract (args + env fallbacks;
+    # NEVER hardcoded):
+    parser.add_argument("--cache-state",
+                        default=os.environ.get("SERIE1_PERF1G_CACHE_STATE"),
+                        choices=("warm",),
+                        help="explicit measurement contract: 'warm' binds "
+                             "the LEGACY backend to a PRE-BUILT render "
+                             "cache (strictly read-only, single-pass "
+                             "train-only normalization) for the fair "
+                             "WARM-vs-WARM PERF-1H reference. Absent = the "
+                             "historical UNCACHED diagnostic mode, whose "
+                             "figures are NOT a warm prediction and NOT an "
+                             "H budget basis; env fallback "
+                             "SERIE1_PERF1G_CACHE_STATE")
+    parser.add_argument("--legacy-render-cache",
+                        default=os.environ.get(
+                            "SERIE1_PERF1G_LEGACY_RENDER_CACHE"),
+                        help="PRE-BUILT per-row legacy render-cache "
+                          "directory consumed STRICTLY read-only under "
+                          "--cache-state warm; REQUIRED with it (missing/"
+                          "incomplete/wrong-source entries ABORT: never "
+                          "re-render, never write, never auto-build); env "
+                          "fallback SERIE1_PERF1G_LEGACY_RENDER_CACHE")
+    parser.add_argument("--cache-adapter-check", action="store_true",
+                        default=_env_flag("SERIE1_PERF1G_CACHE_ADAPTER_CHECK"),
+                        help="run the SMALL commissioned selection "
+                             "cache-adapter check INSTEAD of the staged "
+                             "probe stages (bit-identical inputs across "
+                             "both warm paths incl. a short validation "
+                             "slice with a PARTIAL last batch; NO training "
+                             "steps, NO epoch, NO cache build) — the "
+                             "pre-H adapter verification for the Parent's "
+                             "real-GPU run; requires --cache-state warm "
+                             "plus --legacy-render-cache; env fallback "
+                             "SERIE1_PERF1G_CACHE_ADAPTER_CHECK")
     # Internal: marks the supervised measurement CHILD (never user-facing).
     parser.add_argument("--_execute", action="store_true",
                         help=argparse.SUPPRESS)
@@ -180,6 +232,10 @@ def _cli_to_kwargs(args: argparse.Namespace) -> dict:
         "max_rss_mib": args.max_rss_mib,
         "max_vram_mib": args.max_vram_mib,
         "max_output_bytes": args.max_output_bytes,
+        # PERF-1G-S3 measurement contract:
+        "cache_state": args.cache_state,
+        "legacy_render_cache": args.legacy_render_cache,
+        "cache_adapter_check": args.cache_adapter_check,
     }
 
 
@@ -199,18 +255,25 @@ def _write_abort_report(output_dir: str, supervision: dict,
     its own report. Never fabricates measurements: timings stay null, and
     the report HONESTLY states that partial execution cannot be ruled out
     (the child may have completed sub-steps before it was stopped) — a
-    supervisor abort is NEVER a misleading success (G-R1)."""
+    supervisor abort is NEVER a misleading success (G-R1). In PERF-1G-S3
+    adapter-check mode the abort document uses the adapter-check format /
+    file name instead of the staged-probe ones."""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(out, 0o700)
     except OSError:
         pass
-    report_path = out / "perf1g_probe.json"
+    check_mode = bool(request_kwargs.get("cache_adapter_check"))
+    report_name = (g.ADAPTER_CHECK_REPORT_FILE if check_mode
+                   else "perf1g_probe.json")
+    report_format = (g.ADAPTER_CHECK_REPORT_FORMAT if check_mode
+                     else g.REPORT_FORMAT)
+    report_path = out / report_name
     if report_path.exists():
         return  # the child sealed its own report; keep it untouched
     report = {
-        "format": g.REPORT_FORMAT,
+        "format": report_format,
         "status": "aborted",
         "exit_code": supervision["exit_code"],
         "reason": supervision["reason"],
@@ -310,6 +373,13 @@ def main(argv=None) -> int:
     if request.stage2_validation_rows is not None:
         child_argv += ["--stage2-validation-rows",
                        str(request.stage2_validation_rows)]
+    # PERF-1G-S3 measurement contract propagation to the supervised child:
+    if request.cache_state is not None:
+        child_argv += ["--cache-state", request.cache_state]
+    if request.legacy_render_cache is not None:
+        child_argv += ["--legacy-render-cache", request.legacy_render_cache]
+    if request.cache_adapter_check:
+        child_argv += ["--cache-adapter-check"]
     supervision = probe.supervise(
         child_argv,
         max_wall_seconds=request.max_wall_seconds,
