@@ -9,7 +9,65 @@ Einordnung: [CNN-Roadmap](CNN_RESEARCH_SWEEP_ROADMAP.md),
 Die eingefrorenen Forschungsentscheidungen in
 [CNN_RESEARCH_PHASE1_CONTRACT.md](CNN_RESEARCH_PHASE1_CONTRACT.md) bleiben erhalten.
 
-## Aktueller Qwen-Einstieg — 30. Dezember 2026: PERF-1G-S (Scope-Gate und Warm-Referenz)
+## Aktueller Qwen-Einstieg — 30. Dezember 2026: H-Ausführungspaket
+
+**Neu vor H-M4: H-MR.** Die Telemetrie ist implementiert und synthetisch getestet;
+ein neuer echter Speicherdiagnoselauf ist im geprüften lokalen Stand noch nicht
+dokumentiert. Zwei Lücken zuerst schließen: blockierender Diagnosehook vor dem
+Cap-Kill und nur auf Sampler- statt Jobebene durchgesetzte Pflichttelemetrie.
+Qwen-Vertrag mit Scope und Integrations-/Negativtests:
+[PERF1H_EXECUTION_PLAN.md — H-MR](PERF1H_EXECUTION_PLAN.md), Andreas
+`1587945357042778143`. H-Caps/Parität bleiben, kein Telemetrie-Neubau und keine
+neuen Runs aus dem Dokumentationsauftrag.
+
+**Neu nach dem echten Paired-Abbruch:** H0 ist implementiert. Der H-Lauf wurde
+bei RSS 4216,6 MiB über dem 4096-MiB-Cap extern beendet; Phase/Backend am Peak
+sind unbekannt. Aktuelle Qwen-Todos stehen in
+[PERF1H_EXECUTION_PLAN.md — H-M](PERF1H_EXECUTION_PLAN.md) (Andreas
+`1587900939501838377`): dauerhafte Phasenmarker und leichte Anon/File-/RSS-
+Telemetrie, Teilberichte trotz Kill erhalten, Regressionstests, dann separat
+beauftragte Speicherdiagnose und begründete Cap-Entscheidung. Kein automatischer
+6144-MiB-Cap, kein spekulativer Refactor; H-Abnahme/Speedup bleiben offen.
+
+**Aktualisierung nach dem ersten H-Kalibrierlauf:** H1–H4 sind implementiert;
+gelaufen ist nur `calibrate-only`, fehlgeschlagen mit Exit 4 wegen des nur auf
+Epochen-Spannen zugreifenden GPU-Nachweiszählers. Keine volle Epoche wurde
+ausgeführt. Neuer gezielter Auftrag (Andreas `1587878664387821599`):
+[PERF1H_EXECUTION_PLAN.md — H0](PERF1H_EXECUTION_PLAN.md).
+Kalibrierungs-Spannen samt tatsächlichen Geräten erfassen, beide Modi positiv/
+negativ testen, Nachweise vor dem Budget-/Epochenstart prüfen. Danach kann ein
+separat genehmigter Paired-Job inklusive Kalibrierung folgen, ohne zwingenden
+zusätzlichen Kalibrier-only-Run. Caps, exakte Parität und H-Abschlussgate bleiben.
+Die 228/28 s sind Projektionen einschließlich drei Auswertungspässen, keine
+gemessenen primären Epochenzeiten. Dieser Auftrag ändert nur Dokumentation.
+
+G-S2 und der Warm-Adapter-Check G-S3 sind inzwischen mit `completed`/Exit 0
+ausgeführt; exakte Mehrschritt-/Validierungsparität und warme Inputs sind
+nachgewiesen (siehe [PERF1_RESULTS.md](PERF1_RESULTS.md)). G-R/G-S nicht erneut
+implementieren. Offen ist der tatsächlich gemessene warme Epochenvergleich.
+
+Andreas beauftragt die operative Präzisierung (Discord `1587852519919329315`):
+[PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md) ist der maßgebliche aktuelle
+Qwen-Vertrag für H und hat Vorrang vor den älteren H-/G-Arbeitsfolgen darunter.
+
+- Neuer echter A/B-Einstieg über den vorhandenen Trainer, nicht der alte
+  Whole-Epoch-Projektionshelfer; saubere Phasenmessung, Rücksetzen aller
+  Kalibrierungszustände und expliziter Warm-Cache-Vertrag.
+- Feste Kalibrierung pro Backend: ein wegwerfbarer Warmup-Schritt, vier gemessene
+  warme Trainingsschritte und zwei Validation-Batches inklusive Teilbatch.
+- Separat zu bestätigender H-Budgetvorschlag: **1800 s Gesamtwallzeit, 4096 MiB
+  RSS, 4096 MiB eigener GPU-Speicher, 256 MiB Output**. Restbudgetgate über beide
+  echten Epochen plus Zusatzprüfungen, 50-%-Reserve und 60 s Abschlussreserve.
+  Dies ist keine automatische Erhöhung alter G-Caps und keine Run-Freigabe.
+- Eindeutiger Abschluss: beide vollständigen Epochen tatsächlich ausgeführt,
+  finale Gewichte/Prognosen/Metriken exakt gleich, Reload und GPU-Belege geprüft,
+  Caps eingehalten; `calibrate-only` ist ausdrücklich keine H-Abnahme.
+
+Implementierung/Tests und reale Ausführung getrennt freigeben. Der vorliegende
+Auftrag ergänzt nur Dokumentation; keine Läufe, Builds, Commits/Pushes oder
+Deployments daraus starten.
+
+## Vorheriger Qwen-Einstieg — 30. Dezember 2026: PERF-1G-S (Scope-Gate und Warm-Referenz)
 
 Andreas beauftragt diesen Roadmap-Nachtrag (Discord `1587766329694494914`).
 Er hat Vorrang vor den älteren Arbeitsfolgen. **G-R nicht erneut implementieren:**

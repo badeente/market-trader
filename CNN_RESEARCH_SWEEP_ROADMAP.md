@@ -4,7 +4,48 @@ Planungsstand: 30. Dezember 2026. **Neue Planpakete sind noch keine Umsetzung.**
 Kein Code, keine Deployments, keine Fits daraus abgeleitet. Freigaben pro
 Phase erfolgen separat (mensch-im-Loop, wie bei AP9).
 
-## Aktuelle Priorität — 30. Dezember 2026: G-S abschließen, H warm vergleichen
+## Aktuelle Priorität — 30. Dezember 2026: H operativ vorbereiten
+
+**Vorrangiger nächster Schritt: H-MR** in
+[PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md): SIGKILL im H-Pflichtpfad
+nicht durch Sampler-Lock/I/O blockieren; Pflichttelemetriefehler bis zur
+Job-/Abnahmeebene fail-closed propagieren. Erst Supervisor-/Job-Regressionstests
+und unabhängiges Review, dann separat freigegebenes H-M4. Bestehende Telemetrie
+gezielt ergänzen, nicht neu bauen; alle H-Caps und Toleranz 0.0 unverändert.
+
+**Aktuell: H-M nach RSS-Abbruch.** Der echte Paired-Versuch überschritt den
+4096-MiB-RSS-Cap; kein Epochen-Speedup oder vollständiger H-Nachweis liegt vor.
+[H-M-Todos im Ausführungsvertrag](PERF1H_EXECUTION_PLAN.md) priorisieren
+persistenten Phasenfortschritt, leichte Speichertelemetrie und Abbruchberichte,
+die Teil-Evidenz erhalten. Danach Diagnose unter explizitem Budget und begründete
+Entscheidung über Cap oder kleinen Retention-Fix. Kein blindes Erhöhen auf 6144
+MiB und keine neue Optimierungsschleife. Dieser Auftrag ändert nur Dokumentation.
+
+**Nach Kalibrierung aktualisiert:** H ist implementiert, aber der reale Versuch
+war `calibrate-only` mit Exit 4; beide Epochen sind noch nicht gestartet.
+[H0 im Ausführungsvertrag](PERF1H_EXECUTION_PLAN.md) präzisiert den nächsten
+minimalen Fix: modusspezifische echte GPU-Spannen/Geräte belegen, beide Modi mit
+positiven/negativen Tests absichern, Kalibrierungsbelege vor Budgetgate und
+Epochen validieren. Kein Zähler-Hochsetzen und kein Umgehen des Nachweisgates.
+Nach Review und ausdrücklicher Run-Freigabe kann direkt der Paired-Lauf samt
+Kalibrierung folgen; H-Caps und exakte Parität bleiben unverändert. Die bisherige
+228/28-s-Projektion umfasst zusätzliche Auswertungen und ist kein Epochen-Speedup.
+
+G-S ist einschließlich echter Mehrschritt-/Validierungsprobe und Warm-Adapter-
+Check erfolgreich abgeschlossen. Neuer Qwen-Einstieg nach Andreas' Auftrag
+`1587852519919329315`: [PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md),
+verlinkt aus [SERIE1_PERFORMANCE_PLAN.md](SERIE1_PERFORMANCE_PLAN.md).
+
+Der H-Vertrag fixiert echten Legacy-/Array-Trainingsrunner, Kalibrierung,
+identische Initialzustände, Warm-Referenz, Phasengrenzen, geplante CLI, Tests und
+Abschlussgate. Der bisherige `serie1_whole_epoch_ab.py`-Projektionshelfer allein
+erfüllt H nicht. Vorgeschlagenes separat zu genehmigendes Gesamtbudget: 1800 s,
+4096 MiB RSS, 4096 MiB eigener GPU-Speicher, 256 MiB Output. Die kurze warme
+Kalibrierung entscheidet innerhalb dieses Caps, ob beide Epochen samt Reserve
+passen; kein stilles Mehrbudget. H bleibt bis zur konkreten Ausführungsfreigabe
+gesperrt. Kein weiterer G-Neubau oder spekulativer Optimierungsschritt.
+
+## Vorherige Priorität — 30. Dezember 2026: G-S abschließen, H warm vergleichen
 
 G-R hat die Konvertierungsursache behoben; reale Stage-1-Parität ist exakt, echte
 GPU-Belege sind vorhanden. Der Job blieb wegen des Voll-Epochen-Projektionsgates

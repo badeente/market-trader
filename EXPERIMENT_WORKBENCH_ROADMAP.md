@@ -1,5 +1,34 @@
 # Roadmap-Entwurf: ML-Experimentierumgebung für market-trader
 
+## Aktueller Nachtrag — 30. Dezember 2026: konkreter H-Vertrag
+
+**Aktueller Qwen-Einstieg ist H-MR** in
+[PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md): Diagnose vom Kill-Pfad
+entkoppeln und Pflichttelemetriefehler als Job-/Abnahmefehler durchsetzen, mit
+Supervisor-/Jobtests. Erst danach H-M4 separat beauftragen. Kein neuer echter
+Speicherbefund aus den bisherigen synthetischen Instrumentierungstests ableiten.
+
+Nach dem Paired-RSS-Abbruch ist **H-M** in
+[PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md) der aktuelle Qwen-Einstieg:
+Phasen-/Speichertelemetrie dauerhaft sichern, Teilabbruchberichte erhalten und
+testen; anschließend explizit beauftragte Diagnose, dann begründeter RSS-Cap
+oder kleiner Speicherfix. Keine automatische Cap-Erhöhung, kein neuer Run aus
+dem Dokumentationsauftrag. H0 nicht erneut bauen; H-Abnahme steht weiter aus.
+
+Vorheriger Fokus nach dem fehlgeschlagenen Kalibrier-only-Abschluss war **H0** in
+[PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md), keine erneute H1–H4-
+Implementierung. Modusspezifische GPU-Belege reparieren/testen, vor echten Epochen
+Kalibrierung und Budget prüfen; Paired-Lauf mit bestehender Kalibrierung nur nach
+eigener Freigabe. Reale Epochen und gemessener Speedup stehen weiterhin aus.
+
+G-S2/G-S3 sind erfolgreich ausgeführt. Als nächster Qwen-Auftrag ist
+[PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md) maßgeblich: echter
+Warm-Legacy-/Warm-Array-Epochenrunner, feste Kalibrierung, numerischer
+Budgetvorschlag mit Reserve, identische Mess-Initialzustände, vollständige
+Paritäts-/Reload-/GPU-Abnahme und unabhängige Tests. Der alte Projektionshelfer
+ist kein Ersatz für beide tatsächlich trainierten Backends. Reale Ausführung
+und H-Caps gesondert bestätigen; dieser Auftrag ändert nur Dokumentation.
+
 ## Aktueller Nachtrag — 30. Dezember 2026: G vervollständigen, H warm gegen warm
 
 Die GPU-Konvertierung ist repariert, Stage-1-Parität exakt und echte GPU-Belege
