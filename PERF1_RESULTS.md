@@ -298,17 +298,98 @@ Legacy-Epoche proiectiert auf diesem Setup auf **~39 Min** (Realwert aus dem
 Projektions-Gate — **keine** Durchsatz-Aussage des begrenzten Probes). Der PC wurde
 nach der Dokumentation wieder **abgeschaltet** (kein Idle).
 
+### G-S addendum (Scope-Gate + vollständiger Mehrschritt-Nachweis) — 30. Dezember 2026
+
+Andreas' Nachtrag `SERIE1_PERFORMANCE_PLAN.md` § „PERF-1G-S" (Vorrang vor den
+älteren Folgen; G-R nicht erneut implementieren). Ziel: das über-skoperte
+Projektions-Gate geradelegen + den Mehrschritt-/Validierungsnachweis vollständig
+erbringen — VOR H.
+
+- **G-S1 — Projektions-Gate auf den tatsächlichen Probeumfang begrenzt**
+  (`perf1g_probe.py`): Das Gate rechnet nicht mehr einen Schritt auf eine VOLLE
+  Epoche gegen das kurze Budget (der R4-Über-scope-Stopp: ~2361,8 s > 900 s bei
+  exakter Parität). Stattdessen bewertet die neue
+  `evaluate_outstanding_scope_feasibility()` die **ausstehende begrenzte
+  Restarbeit** (beide Backends × tatsächlich verbleibende feste Train-Batches ≤4
+  + kurze Validierung mit Teilbatch + Warmup + Abschluss-Schätzung + Reserve)
+  gegen das **verbleibende** Budget (abzüglich bereits verstrichener Setup-Zeit,
+  einmal abgezogen; keine Doppelzahlung von CPU-Setup- und GPU-Span-Zeiten). Die
+  Volle-Epoche-Zahl bleibt nur als klar gekennzeichnetes **Non-Abort-Diagnostic**
+  erhalten (eigene H-Budget-Perspektive). Harte Supervisor-Caps + Paritäts-/
+  Geräte-/Trust-Gates + Toleranz **unverändert**; keine stillen Budget-Erhöhungen
+  / Retries. Unabhängig verifiziert: Scope auf Probe-Dateien, frozen Module
+  leerer Diff, Suite 48 passed / exit 0 (RED/GREEN inkl. R4-Replay). 
+- **G-S2 — Mehrschritt-/Validierungsnachweis VOLLSTÄNDIG** (Bericht
+  `var/market-trader/experiments/perf1g-gs2-20261230T115847Z/`; der R4-Abbruch
+  `…205541Z` blieb unverändert erhalten, nicht umetikettiert): Der Lauf erreichte
+  **`completed`, Exit 0** (`stages_reached: setup→stage1→stage2→completed`).
+  - Stage-1-Parität weiterhin **exakt** (overall max-abs-error 0.0, Toleranz 0.0). 
+  - Scope-Gate ließ durch: Restarbeit **69,4 s**, Slack **485,8 s**,
+    `stage2_allowed=true`. 
+  - **Stage 2 tatsächlich ausgeführt:** je Backend **4 aufeinanderfolgende
+    Updates** (Batch 32) + kurze Validierung **127 Zeilen** mit echtem Teilbatch
+    (Chunks [32,32,32,31]). **Beide Backends erzeugen bit-identische Gewichte:**
+    gleicher `initial_state_checksum` UND **gleicher
+    `final_weight_delta_checksum b2604cd2…`**; identische Losses pro Schritt;
+    `validation_mse` beider Backends **0.05368582…**, `validation_mse_abs_diff`
+    **0.0**, weight-delta **0.0**. 
+  - **Echte GPU-Belege** gesammelt; Ressourcen **innerhalb der Caps** (Peak-RSS
+    1974 < 4096 MiB, GPU-Peak 671 < 4096 MiB, Lauf ~6 Min < 900 s). 
+  - Timing-Kontext (uncached Legacy-Pfad wie im G-Harness): Legacy input-assembly
+    ~3,9 s/Schritt vs Array ~0,0005 s/Schritt; Validierung Legacy 17,9 s vs Array
+    0,016 s. Das bestätigt die Input-Beschleunigung; die ~39-Min-Zahl bleibt aber
+    eine Extrapolation des **uncached** Pfads (G-S3 klärt die Warm-Referenz für H). 
+
+**Damit ist PERF-1G VOLLSTÄNDIG validiert** (nicht mehr nur „im Kern"): Stage-1-
+exakte Parität **und** der Mehrschritt-/Validierungsnachweis mit bit-identischen
+Updates auf echtem GPU. Nächster Schritt vor H: **G-S3** (faire Warm-Legacy-vs-
+Warm-Array-Referenz) → daraus das H-Budget zur Freigabe. 
+
+### G-S3 (Warm-Referenz für H) — bestanden; PERF-1G-S komplett — 30. Dezember 2026
+
+Der kleine echte **Cache-Adapter-Check** auf cuda (`--cache-adapter-check
+--cache-state warm --legacy-render-cache …/render-cache/candles+ema50`, bounded
+kleine Auswahl inkl. Teilbatch, **keine** volle Epoche/H, `is_full_epoch_or_h:
+false`) wurde nach unabhängiger Verifikation **+** einem gezielten Bugfix
+**bestanden** (Exit 0):
+
+- **Umweg (transparent):** Der erste Lauf brach mit Exit 1 ab — Root-Cause war ein
+  reiner **Seal-Bug** (`KeyError: 'torch_cuda_available'` in
+  `seal_adapter_check_report`; dem Adapter-Check-Bericht fehlte der von der
+  Seal-Lesion gelesene Schlüssel). **Weder** Cache-Coverage **noch** GPU-
+  Nondeterminismus — der Check-Körper lief, nur das Versiegeln crashte. Behoben
+  (Report-`environment` vollständig + defensive `.get()`-Sealung, die bei
+  fehlendem Flag **weiterhin fail-closed** bleibt) + RED/GREEN-Regressionstest;
+  Suite 69 passed / exit 0. Danach neu gefahren → `completed`. Bericht privat:
+  `var/market-trader/experiments/perf1g-s3-adapter-rerun/`.
+- **Warm-Legacy nutzt den geprüften Render-Cache:** `hits 291 · misses 0 ·
+  renders 0 · writes 0`, `builds_cache: false` — keine stillen Re-Renders /
+  Fallbacks / Auto-Builds. RAW-Pickle-Einträge **genau einmal** mit den
+  source-fitted eligible-TRAIN-Stats normalisiert (Double-Norm-Detektor aktiv,
+  nicht geflaggt). 
+- **Warm-Legacy ↔ Warm-Array = bit-identische Inputs** auf GPU (images/numerics/
+  targets einzeln bit-identisch, inkl. echter Teil-Batch-Validierung); Array über
+  verifizierte Memmap-Cache + **nicht-zirkuläre** Trust (Stats bit-exakt vs Refit,
+  Semantic-Version ok, 24688 Reihenfolgen verifiziert). Echte GPU-Belege;
+  Ressourcen in Caps (Peak-RSS 1680 < 4096 MiB). 
+
+**Damit ist PERF-1G-S komplett** (G-S1 Scope-Gate-Fix + G-S2 vollständiger
+Mehrschritt-Nachweis + G-S3 faire Warm-Referenz). **Offene Lücke fürs H-Budget:**
+verifiziert sind die warmen **Inputs**, aber eine **warme Trainings-Schritt-Zeit**
+liegt noch nicht vor (der Adapter-Check prüft Inputs, keine Trainingsschritte;
+G-S2 maß Legacy *uncached* ~3,9 s/Schritt). Vor H entweder ein kleiner warmer
+Trainings-Kalibrierungs-Probe ODER ein konservatives Budget mit eingebauter
+Kalibrierung — dann explizite Freigabe. 
+
 ## 7. Not done / pending (separate approvals)
 
-- **PERF-1G is VALIDATED in essence** (Stage-1 exact parity on real GPU + genuine
-  GPU proofs; see the G-R addendum above). A *sealed* `completed` bounded run
-  (through Stage 2) stays OPTIONAL: it would need either an explicitly larger wall
-  budget or a reviewed change so the projection gate reflects the bounded stages
-  rather than a full epoch. Caps were NOT raised and the gate was NOT bypassed to
-  force it.
-- **PERF-1H** GPU-context whole-epoch A/B (the real-sweep end-to-end number) —
-  gated behind an explicit budget/scope approval (context: a full legacy epoch
-  projects to ~39 min here). NOT started.
+- **PERF-1G-S is COMPLETE** (G-S1 scope-gate fix + G-S2 full multi-step proof +
+  G-S3 warm-vs-warm reference verified on real GPU; see the §6 addenda). PERF-1G
+  is fully validated; no further G-S work pending.
+- **H budget derivation (next):** warm INPUTS are verified bit-identical, but a
+  warm TRAINING-step time is not yet measured — derive the H budget via a small
+  warm-training calibration probe OR a conservative budget with built-in
+  calibration, then get explicit approval. **PERF-1H** stays locked until then.
 - Deployment / wiring the array cache into the production sweep runner.
 - Z-scored cache for the `candles` arm + retiring the stale raw-EMA caches, when
   commissioned.
