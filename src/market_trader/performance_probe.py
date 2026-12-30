@@ -828,22 +828,145 @@ def _child_rss_mib(pid: int):
 
 
 def supervise(command, *, max_wall_seconds: float, max_rss_mib: float,
-              poll_interval: float = 0.1) -> dict:
+              poll_interval: float = 0.1, observer=None,
+              observer_required: bool = False) -> dict:
     """Run ``command`` as a child in its OWN process group with a hard wall
     limit and an RSS cap. On overrun, stop ONLY this supervisor's own child
     process group (never anything else on the host), document the abort, and
-    never auto-retry. Returns the documented supervision result."""
+    never auto-retry. Returns the documented supervision result.
+
+    §H-M optional, behaviour-neutral observer hook: ``observer`` may be a
+    callable ``observer(pid, proc)`` OR an object exposing
+    ``child_spawned(pid)`` (the §H-M1 telemetry-sampler protocol) — called
+    ONCE immediately after the child is spawned, so a diagnosis layer can
+    watch the CAPTURED OWN child pid. An optional ``pre_kill(reason)``
+    attribute (callable or method) is invoked immediately BEFORE the SIGKILL
+    of the own child group as a best-effort LAST-moment snapshot. The hooks
+    MUST be quick; observer failures NEVER alter enforcement — they are
+    contained, reported via ``observer_error``, and the hard limits, cap
+    checks and teardown behave EXACTLY as without an observer.
+
+    §H-MR2 opt-in MANDATORY-observer contract (keyword-only,
+    DEFAULT ``observer_required=False`` => behaviour-neutral for EVERY
+    existing caller): with ``observer_required=True`` the observer MUST
+    expose ``poll_failure()`` returning ``None`` or a reason string — a
+    NON-BLOCKING, PURELY IN-MEMORY fatal-status probe (NO I/O, never
+    waiting on a sampler I/O lock). Every supervisor tick checks it AFTER
+    the hard wall/RSS cap checks, so a CAP violation always stays the
+    PRIMARY abort reason. On a telemetry failure ONLY the own child is
+    stopped, the reason is secured in the result (``telemetry_failure``),
+    and there is NO auto-retry. A PID-binding (spawn-hook) failure in
+    mandatory mode aborts the own running job immediately (kill priority —
+    no other diagnostic work first). Without an observer / without
+    mandatory mode the previous behaviour and return contracts are
+    UNCHANGED (an extra ``telemetry_failure`` key appears ONLY in
+    mandatory mode).
+    """
     max_wall_seconds = float(max_wall_seconds)
     max_rss_mib = float(max_rss_mib)
     if not math.isfinite(max_wall_seconds) or max_wall_seconds <= 0:
         raise ProbeError("supervise: max_wall_seconds must be positive finite")
     if not math.isfinite(max_rss_mib) or max_rss_mib <= 0:
         raise ProbeError("supervise: max_rss_mib must be positive finite")
+    if observer_required:
+        if observer is None:
+            raise ProbeError(
+                "supervise: observer_required=True mandates an observer "
+                "(mandatory H-diagnosis telemetry); refusing to start a "
+                "child without it — fail closed, NO child start (§H-MR2)")
+        if not callable(getattr(observer, "poll_failure", None)):
+            raise ProbeError(
+                "supervise: observer_required=True requires a non-blocking, "
+                "in-memory poll_failure() on the observer (§H-MR2)")
     started = datetime.now(timezone.utc).isoformat()
     t_start = time.monotonic()
     proc = subprocess.Popen(list(command), start_new_session=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     pid = proc.pid
+    observer_error = None
+    telemetry_failure = None
+
+    def _note_observer_error(where, exc):
+        nonlocal observer_error
+        msg = f"{where} observer: {type(exc).__name__}: {exc}"
+        observer_error = msg if observer_error is None else \
+            f"{observer_error}; {msg}"
+
+    def _close_pipes():
+        # Reap OUR child only; stdout/stderr pipes are always closed.
+        for pipe in (getattr(proc, "stdout", None),
+                     getattr(proc, "stderr", None)):
+            try:
+                if pipe is not None:
+                    pipe.close()
+            except AttributeError:
+                pass
+
+    def _poll_observer_failure():
+        """§H-MR2: NON-BLOCKING, in-memory poll of the mandatory observer.
+        An exception from poll_failure() is ITSELF a documented failure
+        (fail closed), never a silent pass."""
+        hook = getattr(observer, "poll_failure", None)
+        if not callable(hook):
+            return "observer exposes no callable poll_failure()"
+        try:
+            value = hook()
+        except Exception as exc:
+            return f"poll_failure raised: {type(exc).__name__}: {exc}"
+        return None if value is None else str(value)
+
+    if observer is not None:
+        try:
+            spawn_hook = getattr(observer, "child_spawned", None)
+            if callable(spawn_hook):
+                spawn_hook(int(pid))
+            else:
+                observer(int(pid), proc)
+        except Exception as exc:
+            if observer_required:
+                # §H-MR2: a PID-binding failure in MANDATORY mode aborts
+                # the OWN running job immediately — kill priority (nothing
+                # blocking/diagnostic first), documented, no auto-retry.
+                telemetry_failure = (
+                    f"child PID binding failed: {type(exc).__name__}: {exc}")
+                try:
+                    os.killpg(proc.pid, 9)
+                except ProcessLookupError:
+                    pass
+                rc = proc.wait()
+                _close_pipes()
+                return {
+                    "status": "aborted",
+                    "reason": (f"aborted: mandatory telemetry failure "
+                               f"({telemetry_failure}); own child stopped, "
+                               "no auto-retry"),
+                    "exit_code": int(rc),
+                    "pid": int(pid),
+                    "child_killed": True,
+                    "started_utc": started,
+                    "finished_utc": datetime.now(timezone.utc).isoformat(),
+                    "observer_error": telemetry_failure,
+                    "telemetry_failure": telemetry_failure,
+                }
+            _note_observer_error("spawn", exc)
+
+    def _pre_kill_snapshot(reason):
+        if observer_required:
+            # §H-MR1 KILL PRIORITY: in the mandatory-diagnosis path NOTHING
+            # that can block/delay (diagnostic callbacks, sampler locks,
+            # thread joins, /proc reads, flush/fsync) sits between the
+            # detected violation and the SIGKILL of the OWN child group.
+            return
+        if observer is None:
+            return
+        hook = getattr(observer, "pre_kill", None)
+        if not callable(hook):
+            return
+        try:
+            hook(reason)
+        except Exception as exc:  # contained: the kill proceeds regardless
+            _note_observer_error("pre_kill", exc)
+
     deadline = t_start + max_wall_seconds
     status, reason, killed = "completed", None, False
     try:
@@ -855,35 +978,61 @@ def supervise(command, *, max_wall_seconds: float, max_rss_mib: float,
             except subprocess.TimeoutExpired:
                 if time.monotonic() >= deadline:
                     killed = True
-                    reason = ("aborted: hard wall-clock limit exceeded "
+                    reason = (f"aborted: hard wall-clock limit exceeded "
                               f"({max_wall_seconds}s)")
+                    _pre_kill_snapshot(reason)
                     try:
                         os.killpg(proc.pid, 9)
                     except ProcessLookupError:
                         pass
                     rc = proc.wait()
+                    if observer_required:
+                        # §H-MR2: POST-kill bookkeeping ONLY — the cap
+                        # reason above stays PRIMARY; a telemetry fault is
+                        # reported ADDITIONALLY, never overwriting it.
+                        failure = _poll_observer_failure()
+                        if failure is not None and \
+                                telemetry_failure is None:
+                            telemetry_failure = failure
                     break
                 rss = _child_rss_mib(pid)
                 if rss is not None and rss > max_rss_mib:
                     killed = True
                     reason = (f"aborted: child RSS {rss:.1f} MiB exceeded the "
                               f"cap {max_rss_mib:.1f} MiB")
+                    _pre_kill_snapshot(reason)
                     try:
                         os.killpg(proc.pid, 9)
                     except ProcessLookupError:
                         pass
                     rc = proc.wait()
+                    if observer_required:
+                        # §H-MR2: POST-kill bookkeeping ONLY — the cap
+                        # reason above stays PRIMARY; a telemetry fault is
+                        # reported ADDITIONALLY, never overwriting it.
+                        failure = _poll_observer_failure()
+                        if failure is not None and \
+                                telemetry_failure is None:
+                            telemetry_failure = failure
                     break
+                if observer_required:
+                    # §H-MR2: checked in EVERY tick AFTER the hard cap
+                    # checks — the cap reason, if any, stays primary.
+                    failure = _poll_observer_failure()
+                    if failure is not None:
+                        killed = True
+                        telemetry_failure = failure
+                        reason = (f"aborted: mandatory telemetry failure "
+                                  f"({failure}); own child stopped, "
+                                  "no auto-retry")
+                        try:
+                            os.killpg(proc.pid, 9)
+                        except ProcessLookupError:
+                            pass
+                        rc = proc.wait()
+                        break
     finally:
-        # Reap OUR child only; stdout/stderr pipes are always closed.
-        try:
-            proc.stdout.close()
-        except AttributeError:
-            pass
-        try:
-            proc.stderr.close()
-        except AttributeError:
-            pass
+        _close_pipes()
     if killed:
         status = "aborted"
     elif rc != 0:
@@ -892,7 +1041,18 @@ def supervise(command, *, max_wall_seconds: float, max_rss_mib: float,
     else:
         status = "completed"
         reason = None
-    return {
+    if observer_required and status == "completed":
+        # §H-MR2: child-exit 0 alone is NOT enough — re-check the
+        # mandatory diagnosis once more after the child exit (the deeper
+        # telemetry FINALIZATION re-check happens in the job/CLI layer).
+        failure = _poll_observer_failure()
+        if failure is not None:
+            status = "aborted"
+            telemetry_failure = failure
+            reason = (f"aborted: mandatory telemetry failure detected after "
+                      f"child exit ({failure}); child-exit 0 alone is NOT "
+                      "a success (§H-MR2)")
+    result = {
         "status": status,
         "reason": reason,
         "exit_code": int(rc),
@@ -901,6 +1061,11 @@ def supervise(command, *, max_wall_seconds: float, max_rss_mib: float,
         "started_utc": started,
         "finished_utc": datetime.now(timezone.utc).isoformat(),
     }
+    if observer is not None:
+        result["observer_error"] = observer_error
+    if observer_required:
+        result["telemetry_failure"] = telemetry_failure
+    return result
 
 
 # ---------------------------------------------------------------------------

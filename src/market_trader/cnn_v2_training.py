@@ -566,7 +566,8 @@ def _mse_over(model, cache, start: int, end: int, spec: dict,
 
 def fit_v2_model(cache, train, validation, spec: dict, *,
                  seed: int, epochs: int, batch_size: int = DEFAULT_BATCH_SIZE,
-                 patience=None, device="cpu", backend=INPUT_BACKEND_LEGACY):
+                 patience=None, device="cpu", backend=INPUT_BACKEND_LEGACY,
+                 phase_observer=None):
     """Deterministic memory-bounded MSE fit; returns (model, info).
 
     Sequential MINI-BATCH Adam: each epoch walks the train rows in fixed
@@ -589,6 +590,17 @@ def fit_v2_model(cache, train, validation, spec: dict, *,
     validation rows can NEVER influence the fitted stats. ``info`` records the
     backend, the numeric SEMANTIC VERSION and the bound normalization-stats
     provenance as part of the run proof.
+
+    ``phase_observer`` (PERF-1H §2, OPTIONAL, keyword-only) is a MEASURING-
+    ONLY callback ``observer(phase, event, epoch_index)`` with events
+    ``"start"|"end"`` and phases ``"train_epoch"``, ``"validation_epoch"``,
+    ``"checkpoint_restore"``, ``"final_validation"``. Non-epochal phases
+    receive ``epoch_index=None``; epoch indices are 0-based. The observer
+    NEVER changes weights, RNG, order or any business check — it is invoked
+    at phase boundaries only; an observer exception ABORTS the fit (it is
+    never swallowed). With ``phase_observer=None`` (the default) the
+    historical code path is behaviourally UNCHANGED: no observer call is
+    ever made and every returned value is identical.
     """
     validate_spec(spec)
     backend = _require_backend(backend)
@@ -628,12 +640,22 @@ def fit_v2_model(cache, train, validation, spec: dict, *,
     optimizer = torch.optim.Adam(model.parameters(), lr=_LEARNING_RATE)
     loss_fn = torch.nn.MSELoss()
 
+    # PERF-1H §2 phase observer: MEASURING-ONLY callback at phase boundaries.
+    # With phase_observer=None NO call is ever made and this path is
+    # behaviourally identical to the historical code; an observer exception
+    # propagates (aborts the fit) and is never swallowed. The observer must
+    # not change weights/RNG/order/logic — only boundary timestamps.
+    def _notify(phase: str, event: str, epoch_index):
+        if phase_observer is not None:
+            phase_observer(phase, event, epoch_index)
+
     best_mse = float("inf")
     best_state = None
     stale = 0
     epochs_run = 0
     batches_per_epoch = math.ceil(len(train) / batch_size)
-    for _ in range(epochs):
+    for epoch_index in range(epochs):
+        _notify("train_epoch", "start", epoch_index)
         for idxs in _chunk_indices(range(cache.train_count), batch_size):
             x, n, y, _ = _batch_tensors(cache, idxs, spec, device=device,
                                         backend=backend)
@@ -641,9 +663,12 @@ def fit_v2_model(cache, train, validation, spec: dict, *,
             loss = loss_fn(model(x, n), y)
             loss.backward()
             optimizer.step()
+        _notify("train_epoch", "end", epoch_index)
         epochs_run += 1
+        _notify("validation_epoch", "start", epoch_index)
         val_mse = _mse_over(model, cache, val_start, val_end, spec, batch_size,
                             device=device, backend=backend)
+        _notify("validation_epoch", "end", epoch_index)
         if val_mse < best_mse - 1e-12:
             best_mse = val_mse
             best_state = {k: v.detach().clone() for k, v in
@@ -654,14 +679,19 @@ def fit_v2_model(cache, train, validation, spec: dict, *,
             if patience is not None and stale >= patience:
                 break
     if best_state is not None:
+        _notify("checkpoint_restore", "start", None)
         model.load_state_dict(best_state)
+        _notify("checkpoint_restore", "end", None)
+    _notify("final_validation", "start", None)
+    final_val_mse = float(
+        _mse_over(model, cache, val_start, val_end, spec, batch_size,
+                  device=device, backend=backend))
+    _notify("final_validation", "end", None)
     info = {
         "epochs_run": epochs_run,
         "max_epochs": epochs,
         "best_validation_mse": float(best_mse),
-        "final_validation_mse": float(
-            _mse_over(model, cache, val_start, val_end, spec, batch_size,
-                      device=device, backend=backend)),
+        "final_validation_mse": final_val_mse,
         "learning_rate": _LEARNING_RATE,
         "optimizer": "adam",
         "loss": "mse_forward_return",
