@@ -1,10 +1,35 @@
 # CNN-Forschung & Run-Sweeps — Roadmap (Plan, kein Code)
 
-Planungsstand: 29. Dezember 2026. **Neue Planpakete sind noch keine Umsetzung.**
+Planungsstand: 30. Dezember 2026. **Neue Planpakete sind noch keine Umsetzung.**
 Kein Code, keine Deployments, keine Fits daraus abgeleitet. Freigaben pro
 Phase erfolgen separat (mensch-im-Loop, wie bei AP9).
 
-## Aktuelle Priorität — 29. Dezember 2026: G-R vor G-Wiederholung und H
+## Aktuelle Priorität — 30. Dezember 2026: G-S abschließen, H warm vergleichen
+
+G-R hat die Konvertierungsursache behoben; reale Stage-1-Parität ist exakt, echte
+GPU-Belege sind vorhanden. Der Job blieb wegen des Voll-Epochen-Projektionsgates
+`failed`/Exit 3; mehrere Updates und kurze Validierung fehlen weiterhin.
+„G im Kern validiert“ ist eine Teilabnahme, kein vollständig bestandener G-Lauf.
+
+Andreas beauftragt den Nachtrag (Discord `1587766329694494914`):
+[SERIE1_PERFORMANCE_PLAN.md — aktueller Einstieg PERF-1G-S](SERIE1_PERFORMANCE_PLAN.md).
+
+1. **G-S1:** Restarbeit der begrenzten G-Probe statt einer hypothetischen vollen
+   Epoche gegen das verbleibende Probelimit prüfen. Setup und Reserve zählen;
+   harte Wall-/Speicher-/Output-Caps sowie Paritäts-/Trust-Gates bleiben erhalten.
+2. **G-S2:** nach Tests/Review und Messfreigabe die kurze Mehrschritt-/Validierungs-
+   probe tatsächlich abschließen und neuen Status/Exitcode ehrlich dokumentieren.
+3. **G-S3:** H ausdrücklich als **Warm-Legacy gegen Warm-Array** mit derselben
+   aktuellen Normalisierung definieren. Kein stilles Neurendern bei Cache-Misses.
+   Die 39-Minuten-Projektion aus G mit `cache_dir=None` ist keine Warm-Referenz.
+4. Erst mit vollständigem G-Nachweis, geprüftem Cache-Vertrag und eigenem Budget
+   den bestehenden H-Epochenvergleich freigeben. Noch keine neuen Sweeps.
+
+Der Detailplan definiert Tests, Schnittstellen und Stopppunkte. G-R nicht erneut
+implementieren; keine Toleranzerhöhung oder spekulative Optimierung nötig.
+Dieser Dokumentationsauftrag selbst startet weder Implementierung noch Runs.
+
+## Vorherige Priorität — 29. Dezember 2026: G-R vor G-Wiederholung und H
 
 E/F sind implementiert; die reale GPU-Probe G wurde mit Paritätsfehler an
 Stage 1 gestoppt (Exit 3). Stage 2/H liefen nicht. Qwen-Auftrag zur Vorbereitung:

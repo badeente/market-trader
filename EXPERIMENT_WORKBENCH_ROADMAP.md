@@ -1,5 +1,18 @@
 # Roadmap-Entwurf: ML-Experimentierumgebung für market-trader
 
+## Aktueller Nachtrag — 30. Dezember 2026: G vervollständigen, H warm gegen warm
+
+Die GPU-Konvertierung ist repariert, Stage-1-Parität exakt und echte GPU-Belege
+sind vorhanden. Der verbleibende Projektionsabbruch ist keine vollständige
+G-Abnahme: Mehrschritt-/Validierungsprobe fehlen. Qwen-Einstieg:
+[PERF-1G-S in SERIE1_PERFORMANCE_PLAN.md](SERIE1_PERFORMANCE_PLAN.md).
+
+Probe-Gate am tatsächlich begrenzten Restumfang ausrichten, harte Caps behalten,
+kurze G-Probe abschließen; anschließend H-Referenz als Warm-Legacy gegen
+Warm-Array verbindlich prüfen. Die 39-Minuten-Projektion des neu rendernden
+Legacy-Pfads ist kein Warm-Benchmark. H erst nach positivem G-Nachweis und
+eigener Budgetfreigabe. Nur Dokumentation in diesem Auftrag; keine neuen Runs.
+
 ## Aktueller Nachtrag — 29. Dezember 2026: GPU-Paritätsdiagnose G-R
 
 Nach dem Stage-1-Abbruch der realen G-Probe: **Teilberichte/GPU-Belege vor Gates

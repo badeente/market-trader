@@ -1,6 +1,6 @@
 # PERF-1 — Datenpipeline messen und gezielt beschleunigen
 
-Stand: 29. Dezember 2026. **Neue Folgepakete sind noch keine Ausführung.**
+Stand: 30. Dezember 2026. **Neue Folgepakete sind noch keine Ausführung.**
 Dokumentationsauftrag: Andreas, Discord `1587204804541808651`.
 
 Einordnung: [CNN-Roadmap](CNN_RESEARCH_SWEEP_ROADMAP.md),
@@ -9,7 +9,112 @@ Einordnung: [CNN-Roadmap](CNN_RESEARCH_SWEEP_ROADMAP.md),
 Die eingefrorenen Forschungsentscheidungen in
 [CNN_RESEARCH_PHASE1_CONTRACT.md](CNN_RESEARCH_PHASE1_CONTRACT.md) bleiben erhalten.
 
-## Aktueller Qwen-Einstieg — 29. Dezember 2026: PERF-1G-R (Reparatur vor Wiederholung)
+## Aktueller Qwen-Einstieg — 30. Dezember 2026: PERF-1G-S (Scope-Gate und Warm-Referenz)
+
+Andreas beauftragt diesen Roadmap-Nachtrag (Discord `1587766329694494914`).
+Er hat Vorrang vor den älteren Arbeitsfolgen. **G-R nicht erneut implementieren:**
+Geräte-Konvertierung und Reporting sind repariert. Im realen R4-Bericht sind
+Stage-1-Inputs und Gewichtsänderungen exakt gleich, Toleranz unverändert 0.0,
+echte GPU-Belege vorhanden. Der Gesamtversuch bleibt dennoch `failed`, Exit 3:
+das Projektionsgate stoppte vor Stage 2. Die bestehende Entscheidung „G im Kern
+validiert“ bleibt als Teilabnahme erhalten, ist keine vollständige G-Abnahme.
+
+Originale privat: `experiments/perf1g-r4-rerun/perf1g_probe.json` und
+`experiments/perf1g-r2-diagnose-20261229T201830Z/perf1g_r2_diagnose.json` unter
+`var/market-trader/`; die Zeitstempelpfade in älteren Notizen sind nicht überall
+die lokalen Ablagepfade. Ergebnisgeschichte: [PERF1_RESULTS.md](PERF1_RESULTS.md).
+
+### G-S1 — Projektionsgate auf den tatsächlich beauftragten Probeumfang begrenzen
+
+Umfang: `src/market_trader/perf1g_probe.py`, nötigenfalls der CLI-Einstieg
+`scripts/serie1_perf1g_probe.py`, kleine Tests in `tests/test_perf1g_probe.py`.
+
+- Das bisherige Gate extrapoliert einen Schritt auf eine volle Trainingsepoche
+  und vergleicht diese mit dem Wallbudget der kurzen G-Probe. Stattdessen den
+  **noch ausstehenden begrenzten G-Umfang** prüfen: beide Backends, höchstens
+  vier feste Trainingsbatches je Backend, kurze feste Validierung mit Teilbatch,
+  erforderlicher Warmup, Abschluss-/Berichtskosten und vorab festgelegte Reserve.
+- Tatsächlich verstrichene Gesamtwallzeit einschließlich Source-/Stats-/Cache-
+  Setup vom bestehenden Joblimit abziehen. Nur fortsetzen, wenn die konservativ
+  projizierte Restarbeit samt Reserve ins verbleibende Budget passt. Fehlende
+  Schätzgrundlage nicht als Nullkosten einsetzen, sondern begrenzt ermitteln
+  oder begründet stoppen. CPU-Setup und GPU-Spannen nicht doppelt addieren.
+- Das **harte Supervisor-Walllimit sowie RSS-/VRAM-/Output-Caps unverändert
+  beibehalten**. Keine stillen Budgeterhöhungen, Retry-Schleifen oder Umgehung
+  von Paritäts-/Geräte-/Trust-Gates. Eine volle Epoche behält ihr eigenes H-Budget.
+- Voll-Epochenprojektion darf separat als Diagnose mit Scope/Annahmen erscheinen,
+  ist aber kein Abbruchgrund allein für die kurze G-Probe. Scope, verstrichene
+  Zeit, Restbudget, tatsächlich verbleibende Batches/Validierungszeilen, Reserve,
+  Restkostenprojektion und Gate-Verdikt **vor** einer Exception im Bericht sichern.
+  Stage-1-Parität und Machbarkeit der restlichen Probe getrennt ausweisen.
+
+**RED/GREEN-Tests:** hypothetische volle Epoche über dem Probelimit, aber kurze
+Restarbeit passt → Stage 2 zulässig; Restarbeit plus Reserve passt nicht →
+Nichtnull-Exit, kein Stage-2-Start, Teilrecords/Belege erhalten. Verstrichenes
+Setup zählt mit; tatsächliche Zeit-/Speicherüberschreitung stoppt weiterhin.
+Batch-/Validierungs-/Warmup-Zahlen korrekt, keine negative/fehlende Zeit als Go.
+
+### G-S2 — Mehrschritt-/Validierungsnachweis vervollständigen
+
+Nach unabhängigem Review und explizitem begrenztem Messauftrag G erneut mit
+`candles+ema50`, Seed 0, Batch 32 ausführen. Stage-1-Gates weiter prüfen; nur bei
+Erfolg die vorhandenen höchstens vier aufeinanderfolgenden Updates je Backend
+und die kurze Validierung einschließlich Teilbatch abschließen. Initialzustände,
+TRAIN-Stats, RNG, Dtypes und Paritätsvertrag unverändert; Toleranz nicht lockern.
+
+**Abnahme:** tatsächlich ausgeführte Stage 2, geprüfte Update-/Prognose-/Metrik-
+Gleichheit, echte GPU-Belege, Ressourcen innerhalb der beauftragten Caps und
+`completed` mit Exit 0. Der frühere R4-Abbruch wird nicht umetikettiert. Neues
+privates Ergebnis plus datierter Nachtrag in `PERF1_RESULTS.md`; Code und Tests
+mit echten Exitcodes unabhängig prüfen. Kein neuer Vollcache-Build impliziert.
+
+### G-S3 — Für H eine faire Warm-gegen-Warm-Referenz festlegen
+
+Vor H-Messfreigabe Cache-Zustand und Pfad technisch eindeutig machen:
+
+- **Primärer H-Vergleich: Warm-Legacy gegen Warm-Array** unter derselben aktuellen
+  train-only Z-Score-Semantik. Legacy konsumiert bereits vorhandene, gegen die
+  Quelle geprüfte Render-Cache-Einträge; Array den geprüften normalisierten
+  Memmap-Cache. Beide auf derselben GPU, Kohorte, Reihenfolge und Initialisierung.
+- Der bisherige G-Harness konstruiert Legacy mit `cache_dir=None` und rendert
+  erneut. Seine ca. 2362 s / 39 min sind eine Einzelschritt-Extrapolation für
+  **diesen uncached Pfad**, keine gemessene Epoche und keine Warm-Legacy-Prognose.
+  Nicht als Budgetgrundlage oder Speedup-Nenner des warmen H-Vergleichs übernehmen.
+- Legacy-Rendercache explizit wählen (geplante Benchmark-CLI-Option
+  `--legacy-render-cache`); `--cache-state warm` als expliziten Messvertrag
+  vorsehen. Keine stillen Misses mit Neurendern, schreibenden Fallbacks oder
+  Auto-Builds: fehlende/inkompatible Cache-Einträge führen zum Fehler. Quelle,
+  Spec, Zeilen/Splits und vollständige TRAIN-Stats prüfen. RAW-Pickle-Numerics
+  weiterhin genau einmal mit den TRAIN-Stats normalisieren; den alten rohen
+  ReadOnly-Adapter nicht als bereits normalisierten Input ausgeben.
+- Cache-Adapter auf einer kleinen freigegebenen Auswahl einschließlich kurzer
+  Validierung prüfen, bevor eine volle Epoche startet. Ist kein verlässlicher
+  Legacy-Cache verfügbar, stoppen und dessen begrenzte Vorbereitung separat
+  vereinbaren, nicht ungefragt eine komplette Referenz neu rendern.
+- Anwendungs-Warmcache von Betriebssystem-Dateicache unterscheiden; Zustand,
+  Vorwärmung und Messreihenfolge dokumentieren. Keine systemweite Cache-Löschung.
+  Setup/Trust-/Stats-/Cache-Prüfzeit, Warm-Training/Validierung und zusätzliche
+  Abschlussauswertungen getrennt; Gesamtjobzeit vollständig zusätzlich berichten.
+  Eine Cold-/Build-Studie wäre ein eigener Auftrag, nicht Teil des warmen H-Werts.
+
+**Tests/Abnahme:** beide Pfade nutzen nachweislich den gewählten Cache und liefern
+identische Inputs; Cache-Miss und falsche Quelle scheitern ohne Writes/Fallback.
+H darf bei fehlendem Cache-Vertrag nicht starten. Keine weitere Architektur-,
+Renderer-, Worker-, Batchgrößen- oder Lernrezeptoptimierung in diesem Paket.
+
+### Übergabe und H-Stopppunkt
+
+G-S1 implementieren/testen → unabhängiges Review → genehmigtes G-S2 abschließen
+→ G-S3-Referenz prüfen → neues H-Budget aus dem **passenden warmen Pfad** ableiten
+und freigeben lassen → erst dann bestehendes H (ein Arm/Seed, je Backend eine
+vollständige Trainings-/Validierungsepoche). Die zuvor bestätigte Stage-1-Parität
+bleibt gültige Teil-Evidenz, ersetzt den Mehrschritt-/Validierungsnachweis nicht.
+
+Dieser Auftrag aktualisiert nur die Roadmap. Keine Implementierung, reale Probe,
+Cache-Erzeugung, Installation, Commits/Pushes, Deployments oder Dienste starten.
+Historische Artefakte und fehlgeschlagene Berichte unverändert erhalten.
+
+## Vorheriger Qwen-Einstieg — 29. Dezember 2026: PERF-1G-R (Reparatur vor Wiederholung)
 
 Dokumentationsauftrag Andreas, Discord `1587546064242606323`. Dieser Nachtrag
 hat Vorrang vor den älteren Arbeitsfolgen darunter. E/F sind inzwischen
