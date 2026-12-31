@@ -469,6 +469,20 @@ dann auf ≤ 4096 MiB trimmen / einen begründeten konkreten Cap setzen.
 (1) **Kill-Priorität** — `_pre_kill_snapshot` ist im Pflicht-Modus (`observer_required`) ein No-Op, sodass zwischen festgestellter Cap-Verletzung und SIGKILL des eigenen Child-Prozessverbands **keine blockierende Diagnose-Arbeit** (Callback/Lock/Join/`proc`-Read/Flush/fsync) liegt; der Supervisor-Tick prüft `poll_failure()` **nach** den Cap-Prüfungen und setzt `telemetry_failure` nur wenn noch leer → **Cap bleibt primärer Abbruchgrund**, Telemetrie-Fehler nur ergänzend. 
 (2) **Pflichttelemetrie auf *Job*-ebene fail-closed** — der Supervisor-Vertrag ist **opt-in** (`observer_required=False` als verhaltensneutraler Default); im Pflicht-Modus wird der **Child-Start verweigert**, wenn Observer/`poll_failure()` fehlen, und ein PID-Bind-/Write-/8-MiB-Teilbudget-Fehler bricht den **eigenen laufenden Job** ab; `run_ab` prüft die Diagnose **nach** Child-Exit **und** nach Finalisierung **vor** dem Erfolgssiegel (`diagnosis_complete=False` kann nie als `completed` versiegelt werden; `failed`/`aborted` + stabiler Nichtnull-Exit + `h_acceptance_passed=false`). `poll_failure()` ist ein Plain-Read ohne I/O/Lock; fehlendes `smaps_rollup`/optionale PSS-Felder bleiben `unavailable` (kein künstlicher Fehler). Der geteilte Helfer `performance_probe.py` blieb additiv/verhaltensneutral (zusätzlicher `telemetry_failure`-Key **nur** im Pflicht-Modus). **Unabhängig verifiziert:** Scope sauber, Kill-Priorität + Tick-Reihenfolge im Code bestätigt, Toleranz exakt 0.0, historische Berichte unangetastet; eigene Testläufe (echte Exitcodes) `test_perf1h_ab` **78 passed**, `test_performance_probe` **77 passed / 1 skipped**, `test_perf1g_probe` **69 passed**, `--k hmr` **14 passed** — alle **exit 0**; Graphify aktualisiert (4864 Nodes). Es bleiben **CPU-/synthetische Tests** (RED gegen den Pre-Fix-Supervisor wurde demonstriert) — der echte GPU-/RAM-Nachweis entsteht erst im H-M4-Lauf. 
 
+**H-M4-Diagnoseversuch AUSGEFÜHRT (genau EIN freigegebener Lauf) — 31. Dezember 2026:** Auf dem Nobara-GPU-Ziel (getestete Basis `4efec87`, sha256-gebunden an den Server-Stand; echtes Gerät AMD Radeon XTX 24,5 GiB; ~27 GB Host-RAM frei; keine konkurrierenden Jobs; alle Pfade verifiziert) lief der instrumentierte `paired-epoch`-Versuch mit unveränderten Caps (1800 s / 4096 RSS / 4096 VRAM / 256 MiB Output; Telemetrie-Teilbudget 8 MiB zählt mit). Ergebnis: **abgebrochen am RSS-Cap** (Enforcement via Supervisor-VmHWM-Poll, unverändert; beobachteter Peak ~4215 MiB > 4096), `status=aborted` / Exit −9 / `h_acceptance_passed=false`, **kein** Speedup/Parität beansprucht; Teil-Evidenz **erhalten**(`abort_diagnostics`verknüpft `completed_phases` + letzte Backend/Phase; `mandatory_telemetry_findings` leer = sauberer Cap-Treffer, kein Telemetrie-Defekt); Output nur ~314 KB (weit unter Budget); Kohorte bestätigt 18496/6192. Bericht privat: `var/market-trader/experiments/perf1h-hm4diag/`. 
+
+**Wie weit kam der Lauf?** `progress.json`: Setup (Source+Cohort, Legacy-Warmcache-Stats, Array-Cache-Trust-Crossbind) + **beide Kalibrierungen** + `budget_gate_1` + **eine VOLLE LEGACY-Epoche**(train/validation/checkpoint_restore/final_validation/`epoch:legacy`)+ **Array-Train-Epoche fertig** — der Kill fiel beim **Start von Array-`validation_epoch`**(letzter Marker seq 26). 
+
+**Entscheidende Speicher-Attributierung (`memory.jsonl`, 687 Samples):** Beim höchsten Sample (4039,5 MiB, intervall-gebunden; der echte Enforcement-Peak ~4215 liegt zwischen Samples) ist die Aufteilung **anon ≈ 1159 MiB — über den gesamten Lauf praktisch FLAT** vs **file ≈ 2880 MiB — wächst monoton mit dem Batch-Fortschritt**; `host_MemAvailable` durchgehend ~27 GB. → Der Cap-Überschuss ist **überwiegend datei-gestützte (reclaimable) Bild-Memmap-Residency, KEIN anonymes Speicherwachstum/Leak**(Anon konstant). Damit ist die „~2,54-Gi-Bild-Memmap-Residency"-Hypothese (dateigesteuert) **gestützt** und ein Anon-Leak **ausgeschlossen**. Ehrlichkeit per Vertrag: Peak ist intervall-gebunden (wahrer Peak kann zwischen Samples liegen); kein exakter Peak-Zeitpunkt über die Sample-Hülle hinaus behauptet; VmRSS (Moment) vs VmHWM (Hochwasser) getrennt benannt. 
+
+**Offene Entscheidung (H-M4-D; Cap nur mit explizitem OK — nicht selbst erhöht):** Bei überwiegend file-backed Residency + flachem Anon + echtem Host-Spielraum (~27 GB) liegt ein begründeter Vorschlag für eine **dezent dokumentierte RSS-Cap-Anhebung (z.B. → 6144 MiB; Wall/VRAM/Output unverändert)** für einen Folgeversuch vor — sie würde einen kompletten Doppel-Epochen-Lauf ermöglichen (endlich gemessene Epochenzeiten/Speedup + Parität). Alternativen: anderer Wert / 4096 behalten (läuft weiter am File-Cache ab) / eine Anon-Zählung als separaten Auftrag (würde die Enforcement-Semantik ändern). Bis dahin **Pause**. 
+
+**H ANGENOMMEN — Folgeversuch mit RSS-Cap 6144 MiB lief DURCH (31. Dezember 2026):** Nach Andreas' Freigabe des begründeten Cap-Vorschlags (**einzige** Änderung `--max-rss-mib` → **6144**; Wall 1800 s / VRAM 4096 / Output 256 MiB unverändert, sonst identisch; getestete Basis `4efec87` sha256-gebunden an den Server-Stand; neuer privater Output-Dir) wurde der instrumentierte `paired-epoch`-Versuch **vollständig** ausgeführt: `status=completed`, Exit 0, **`h_acceptance_passed=true`**, `diagnosis_complete=true`. Alle Phasen erledigt (Kalibrierung → Budgetgate → Legacy-Epoche → Budgetgate → Array-Epoche → Parität → Reload → Finalisierung); Gesamtwall ~603 s (< 1800 s). 
+
+**Gemessener warmer Epochen-Speedup (jetzt REAL, keine Projektion mehr):** Legacy-primäre-Epoche **149,63 s** vs Array **23,42 s** → **Speedup ≈ 6,39×** (`array_faster_observed=true`; Basis: gemessene primäre Epochen-Wall-Zeiten; die frühere Projektion ~8× war etwas hoch). **Exakte Parität bei Toleranz 0.0 BESTANDEN:** finale Gewichte **bit-identisch** (max abs error 0,0 je Parameter), Init-Checksummen gleich, chronologisch geordnete Prognosen gleich, Auswahl-MSE und tensor-reduzierte final-val-MSE je abs_diff **0,0** — Legacy ≡ Array auf echtem GPU. Echte GPU-Belege gesammelt (44 ereignis-zeitgemessene Operationen, cuda:0). Warm-Legacy-Rendercache 43 824 Hits / 0 Misses / 0 Renders / 0 Writes. Kohorte bestätigt 18496/6192. 
+
+**Peak-RSS 4539,7 MiB** bestätigt die Diagnose: hätte den alten 4096-Cap gesprengt, liegt aber deutlich unter 6144 — überwiegend datei-gestützte (reclaimable) Bild-Memmap-Residency bei flachem Anon. Der 6144-Cap ist damit **datenbelegt begründet** (von Andreas explizit freigegeben). Ehrliche Einordnung (vom Bericht getragen): ein einzelnes instrumentiertes A/B-Paar → keine Streuung-/Modellgüte-Aussage; Zeiten als instrumentiert gekennzeichnet; kein automatisch zweiter/redundanter Lauf gestartet. Bericht privat: `var/market-trader/experiments/perf1h-hm4run6144/`. 
+
 ## 7. Not done / pending (separate approvals)
 
 - **PERF-1G-S is COMPLETE** (G-S1 scope-gate fix + G-S2 full multi-step proof +
@@ -494,13 +508,19 @@ dann auf ≤ 4096 MiB trimmen / einen begründeten konkreten Cap setzen.
   seal). Implemented & independently verified (perf1h 78 / performance_probe 77/1s /
   perf1g 69 + 14 §H-MR tests exit 0; graph 4864). CPU/synthetic only — not a GPU/RAM
   proof. 
-- **Next (separately commissioned): H-M4** — an instrumented diagnosis run at the
-  UNCHANGED caps (1800 s / 4096 RSS / 4096 VRAM / 256 MiB output) that may abort at
-  the cap *by design* but now records which phase/backend peaks + the Anon/File
-  split (the ~2,54 GiB image-memmap residency is a hypothesis, not a proven leak).
-  From that evidence, propose a justified cap (or a small retention fix only for
-  PROVEN avoidable anon growth), then release the matching real H run explicitly.
-  No automatic 6144 cap. No commit/push without a separate go-ahead.
+- **H-M4 instrumented diagnosis run (4096 cap) aborted at the RSS cap; decisive
+  finding:** peak split anon ≈1159 MiB (flat) vs file ≈2880 MiB (monotonic), host
+  ~27 GB available → overshoot is reclaimable file-backed image-memmap residency,
+  NOT an anon leak. Report: `var/market-trader/experiments/perf1h-hm4diag/`. 
+- **H ACCEPTED (Andreas approved the data-justified cap bump):** the follow-up
+  `paired-epoch` run with RSS cap raised to **6144 MiB** (wall/VRAM/output
+  unchanged; tested basis `4efec87`) COMPLETED — `status=completed`, exit 0,
+  `h_acceptance_passed=true`, `diagnosis_complete=true`. MEASURED warm epoch
+  speedup: Legacy 149.63 s vs Array 23.42 s → **≈6.39×** (real, not projection).
+  Exact parity at tolerance 0.0 PASSED (final weights bit-identical, predictions &
+  MSEs abs_diff 0.0); genuine GPU evidence collected. Peak RSS 4539.7 MiB confirms
+  the file-backed residency story. Single instrumented pair (no spread/model-quality
+  claim); no automatic second run. Report: `var/market-trader/experiments/perf1h-hm4run6144/`.
 - Deployment / wiring the array cache into the production sweep runner.
 - Z-scored cache for the `candles` arm + retiring the stale raw-EMA caches, when
   commissioned.
