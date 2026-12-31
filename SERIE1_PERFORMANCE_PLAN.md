@@ -11,7 +11,16 @@ Die eingefrorenen Forschungsentscheidungen in
 
 ## Aktueller Qwen-Einstieg — 30. Dezember 2026: H-Ausführungspaket
 
-**Neu vor H-M4: H-MR.** Die Telemetrie ist implementiert und synthetisch getestet;
+**Aktuell: H-M4 vorbereiten und separat freigeben lassen**, nicht nochmals
+Telemetrie implementieren. H-MR ist erledigt; Parent-Nachweis: 14 fokussierte
+Tests bestanden, Exit 0. Der neue vorrangige Auftrag in
+[PERF1H_EXECUTION_PLAN.md — H-M4](PERF1H_EXECUTION_PLAN.md) (Andreas
+`1587975659836411927`) enthält Preflight/Run-Manifest, geprüfte CLI-Vorlage,
+genau einen instrumentierten Versuch unter unveränderten Caps, Speicheranalyse
+und Entscheidungs-/Stopppunkte. Noch keine neuen echten Speicher-/Speedup-Belege;
+dieser Dokumentationsauftrag startet keinen Run und erhöht keine Caps.
+
+**Historischer Einstieg vor H-M4: H-MR.** Die Telemetrie ist implementiert und synthetisch getestet;
 ein neuer echter Speicherdiagnoselauf ist im geprüften lokalen Stand noch nicht
 dokumentiert. Zwei Lücken zuerst schließen: blockierender Diagnosehook vor dem
 Cap-Kill und nur auf Sampler- statt Jobebene durchgesetzte Pflichttelemetrie.
@@ -20,9 +29,9 @@ Qwen-Vertrag mit Scope und Integrations-/Negativtests:
 `1587945357042778143`. H-Caps/Parität bleiben, kein Telemetrie-Neubau und keine
 neuen Runs aus dem Dokumentationsauftrag.
 
-**Neu nach dem echten Paired-Abbruch:** H0 ist implementiert. Der H-Lauf wurde
+**Historisch nach dem echten Paired-Abbruch:** H0 ist implementiert. Der H-Lauf wurde
 bei RSS 4216,6 MiB über dem 4096-MiB-Cap extern beendet; Phase/Backend am Peak
-sind unbekannt. Aktuelle Qwen-Todos stehen in
+sind unbekannt. Die damaligen Qwen-Todos stehen in
 [PERF1H_EXECUTION_PLAN.md — H-M](PERF1H_EXECUTION_PLAN.md) (Andreas
 `1587900939501838377`): dauerhafte Phasenmarker und leichte Anon/File-/RSS-
 Telemetrie, Teilberichte trotz Kill erhalten, Regressionstests, dann separat

@@ -6,14 +6,22 @@ Phase erfolgen separat (mensch-im-Loop, wie bei AP9).
 
 ## Aktuelle Priorität — 30. Dezember 2026: H operativ vorbereiten
 
-**Vorrangiger nächster Schritt: H-MR** in
+**Vorrangiger nächster Schritt: H-M4** in
+[PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md): H-MR ist implementiert
+und gezielt unabhängig getestet (14 passed, Exit 0). Jetzt Run-Manifest und
+Ziel-Preflight vorbereiten; nach separater Freigabe genau einen instrumentierten
+Diagnoseversuch mit unveränderten Caps auswerten. CLI-Vorlage, Pflichtartefakte,
+Anon/File-Auswertung und Entscheidungsgates sind dort festgelegt. Kein weiterer
+vorsorglicher Umbau, keine automatische Cap-Erhöhung oder Run-Wiederholung.
+
+**Erledigtes Vorgängerpaket: H-MR** in
 [PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md): SIGKILL im H-Pflichtpfad
 nicht durch Sampler-Lock/I/O blockieren; Pflichttelemetriefehler bis zur
 Job-/Abnahmeebene fail-closed propagieren. Erst Supervisor-/Job-Regressionstests
 und unabhängiges Review, dann separat freigegebenes H-M4. Bestehende Telemetrie
 gezielt ergänzen, nicht neu bauen; alle H-Caps und Toleranz 0.0 unverändert.
 
-**Aktuell: H-M nach RSS-Abbruch.** Der echte Paired-Versuch überschritt den
+**Historisch: H-M nach RSS-Abbruch.** Der echte Paired-Versuch überschritt den
 4096-MiB-RSS-Cap; kein Epochen-Speedup oder vollständiger H-Nachweis liegt vor.
 [H-M-Todos im Ausführungsvertrag](PERF1H_EXECUTION_PLAN.md) priorisieren
 persistenten Phasenfortschritt, leichte Speichertelemetrie und Abbruchberichte,

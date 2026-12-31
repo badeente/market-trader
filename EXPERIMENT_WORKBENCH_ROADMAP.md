@@ -2,14 +2,21 @@
 
 ## Aktueller Nachtrag — 30. Dezember 2026: konkreter H-Vertrag
 
-**Aktueller Qwen-Einstieg ist H-MR** in
+**Aktueller Qwen-Einstieg ist H-M4** in
+[PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md): H-MR ist erledigt und
+fokussiert unabhängig getestet. Nächste Arbeit ist Manifest/Preflight und nach
+separater Freigabe genau ein instrumentierter Diagnoseversuch, keine weitere
+Implementierungsrunde. Bestehende Caps bleiben; Pflichtartefakte, Auswertung und
+Stopppunkte sind definiert. Cap-/Speicherfix-Entscheidung erst nach echten Daten.
+
+**Erledigtes Vorgängerpaket H-MR** in
 [PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md): Diagnose vom Kill-Pfad
 entkoppeln und Pflichttelemetriefehler als Job-/Abnahmefehler durchsetzen, mit
 Supervisor-/Jobtests. Erst danach H-M4 separat beauftragen. Kein neuer echter
 Speicherbefund aus den bisherigen synthetischen Instrumentierungstests ableiten.
 
-Nach dem Paired-RSS-Abbruch ist **H-M** in
-[PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md) der aktuelle Qwen-Einstieg:
+Nach dem Paired-RSS-Abbruch war **H-M** in
+[PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md) der damalige Qwen-Einstieg:
 Phasen-/Speichertelemetrie dauerhaft sichern, Teilabbruchberichte erhalten und
 testen; anschließend explizit beauftragte Diagnose, dann begründeter RSS-Cap
 oder kleiner Speicherfix. Keine automatische Cap-Erhöhung, kein neuer Run aus

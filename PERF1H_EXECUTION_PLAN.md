@@ -6,10 +6,145 @@ Dieser Vertrag präzisiert H aus [SERIE1_PERFORMANCE_PLAN.md](SERIE1_PERFORMANCE
 Ergebnisstand und erfolgreiche G-/Warm-Adapter-Nachweise:
 [PERF1_RESULTS.md](PERF1_RESULTS.md), insbesondere G-S2 und G-S3.
 
-## H-MR — Aktueller Qwen-Auftrag: zwei Diagnose-Gates vor H-M4 schließen
+## H-M4 — Aktueller Qwen-Auftrag: instrumentierter Speicherdiagnoseversuch
+
+Nachtrag Andreas, Discord `1587975659836411927`, 30. Dezember 2026.
+**Dieser Abschnitt hat Vorrang. H-M1–M3 und H-MR1–MR3 sind implementiert;
+nicht erneut bauen.** Die nächste Arbeit ist Messung und Auswertung, kein
+weiteres vorsorgliches Optimierungs-/Refactor-Paket. Dieser Dokumentationsauftrag
+ist **keine Run-Freigabe**; zuerst das folgende konkrete Run-Manifest zur Freigabe
+vorlegen, bei fehlender Freigabe dort stoppen.
+
+### Verifizierter Ausgangspunkt
+
+- [x] H-MR-Code gezielt geprüft; Hauptagent führte die 14 H-MR-Regressionstests
+  selbst aus: **14 passed / 64 deselected, Exit 0, 47,22 s**. Reproduktion auf
+  dem Hermes-Host aus dem Repo: `PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=src
+  /home/hermes/workspace/.venvs/market-trader-ap3/bin/python -m pytest -q
+  -p no:cacheprovider tests/test_perf1h_ab.py -k hmr` (als ein Shell-Befehl).
+  Das ist der fokussierte Parent-Nachweis, nicht eine neue vollständige Suite.
+- [x] Weitere H-/Supervisor-/G-Regressionsergebnisse sind in
+  [PERF1_RESULTS.md](PERF1_RESULTS.md) §6/§7 dokumentiert. Implementierungsbasis:
+  `39c2ab8`; der zum Review saubere HEAD `4efec87` enthält zusätzlich die Doku.
+  Zielkopie vor Ausführung an diese getestete Codebasis binden, nicht still
+  irgendeinen älteren Nobara-Checkout verwenden. Bei Abweichung vor dem Run
+  stoppen und nötigen Transfer separat klären, kein Ziel-Checkout überschreiben.
+- [ ] Echter instrumentierter H-M4-Nachweis: **offen**. Lokal zuletzt nur
+  `perf1h-calibrate` und `perf1h-paired`, keine neue `memory.jsonl`-Spur.
+  CPU-/synthetische Tests belegen keine reale RAM-/VRAM-Eignung und keinen
+  Epochen-Speedup. Ein neuer tatsächlich vorhandener Bericht ist zunächst zu
+  prüfen, bevor versehentlich ein weiterer Versuch gestartet wird.
+
+### H-M4-A — Vorbereiten und genau einen Versuch freigeben lassen
+
+- [ ] Auf dem bestehenden Nobara-GPU-Ziel Host, Code-/Dateihashes, Interpreter,
+  Torch-/ROCm-Version und echtes GPU-Gerät erfassen; keine CPU-Ersatzmessung,
+  keine Installation, kein Neustart/Shutdown und kein stiller Zielwechsel.
+  Freien RAM, `/data`-Platz, konkurrierende Arbeit und cgroup-/Containergrenzen
+  lesen. Bei unzureichendem Host-Spielraum oder anderem Jobkonflikt stoppen;
+  weder fremde Prozesse beenden noch die 4096-MiB-Messgrenze erhöhen.
+- [ ] Konkrete absolute Pfade aus den vorhandenen erfolgreichen G-S3-/H-
+  Referenzen verifizieren: Source-Run `serie1-20261228T085004Z`, dessen
+  vollständiger passender Legacy-Rendercache sowie der **korrigierte train-only-
+  zscore**-Arraycache für `candles+ema50` (Arm-Verzeichnis, nicht Cache-Elternordner).
+  Kein alter raw-EMA-Cache, Neubau, Nachladen oder stiller Fallback. Source,
+  Referenzcaches und historische Ergebnisse vor/nach dem Versuch unverändert.
+- [ ] Manifest mit diesen geprüften Pfaden, Zielhost/Interpreter/Codeidentität,
+  **einem** neuen privaten Output-Verzeichnis und den folgenden fixen Parametern
+  zur expliziten Run-Freigabe vorlegen. Modus `paired-epoch`, GPU `cuda` auch bei
+  ROCm, warm gegen warm, `candles+ema50`, Seed 0, Batch 32, eine Epoche je Backend,
+  kein Shuffle; 18496 Train-/6192 Validation-Zeilen und Toleranz 0.0 unverändert.
+- [ ] Harte Gesamtgrenzen: **1800 s / 4096 MiB RSS / 4096 MiB eigener GPU-
+  Speicher / 268435456 Bytes Output (256 MiB)**. Das bestehende Telemetrie-
+  Teilbudget **8388608 Bytes (8 MiB)** zählt mit, nicht zusätzlich. Setup,
+  interne Kalibrierung, beide Backends und Abschlussprüfungen innerhalb dieses
+  einen Budgets; kein vorgeschalteter zusätzlicher Kalibrierlauf. Der interne
+  Budget-/Warmcache-/GPU-Gate darf den Versuch regulär stoppen, nie umgehen.
+
+### H-M4-B — Bestehenden Runner benutzen, keine neue Instrumentierung
+
+Die folgenden Variablen müssen zuvor im freigegebenen Manifest mit **echten
+Zielpfaden** belegt sein. Kein ausführbares Default auf diesem Hermes-Host und
+keine Platzhalter als vermeintlich verifizierte Pfade ausgeben. CLI-Optionen sind
+gegen `scripts/serie1_perf1h_ab.py` geprüft. **Erst nach separater Run-Freigabe:**
+
+```sh
+cd "${REPO_DIR:?verifiziertes Ziel-Checkout fehlt}" || exit 1
+PYTHONPATH=src "${TRAINING_PYTHON:?verifizierter Zielinterpreter fehlt}" -u \
+  scripts/serie1_perf1h_ab.py \
+  --source-run "${SOURCE_RUN:?verifizierter Source-Run fehlt}" \
+  --legacy-render-cache "${LEGACY_RENDER_CACHE:?verifizierter Warmcache fehlt}" \
+  --array-cache-dir "${ARRAY_CACHE_DIR:?verifizierter zscore-Armcache fehlt}" \
+  --output-dir "${OUTPUT_DIR:?neues privates Output-Verzeichnis fehlt}" \
+  --mode paired-epoch --device cuda --cache-state warm \
+  --arm candles+ema50 --seed 0 --batch-size 32 --epochs 1 \
+  --min-history 50 --expected-train-rows 18496 \
+  --expected-validation-rows 6192 \
+  --max-wall-seconds 1800 --max-rss-mib 4096 --max-vram-mib 4096 \
+  --max-output-bytes 268435456
+```
+
+- [ ] Supervised Haupt-CLI starten, **nie** das interne `--_execute` direkt.
+  Bestehende Pflichttelemetrie/Fail-closed-/Kill-Priorität aktiv lassen. Bei
+  SSH-Ausführung Verbindungslaufzeit berücksichtigen und den genehmigten Job
+  kontrolliert im Hintergrund mit erfasstem eigenen PID/Exitcode und begrenztem
+  Log sichern; ein Transport-Timeout ist kein gemessener Job-Abbruchgrund.
+- [ ] Genau ein Versuch, keine Auto-Retries, weiteren Seeds/Epochen oder
+  Cache-Reparaturen. Nach Jobende echten CLI-/Child-Status, Prozessbeendigung
+  und begrenztes Sampler-Cleanup prüfen. Teil-Evidenz auch bei Cap-Kill bewahren.
+
+### H-M4-C — Tatsächliche Speicheranteile und Evidenzqualität auswerten
+
+- [ ] `perf1h_ab.json`, `progress.json`, `memory.jsonl`, vorhandene GPU-Belege,
+  Logs, Manifest/Codeidentität und echte Exitcodes privat sichern. Dateigrößen
+  einschließlich Telemetrie/Logs gegen das Output-Budget prüfen; keine fremden
+  oder historischen Ergebnisdateien überschreiben, keinen Erfolg nachträglich
+  in den versiegelten Runner-Bericht hineineditieren.
+- [ ] Phasenchronologie rekonstruieren: Setup/Cache-/Normalisierungsaufbau,
+  interne Kalibrierung, Legacy-/Array-Training, Validation und Abschluss/Reload,
+  jeweils nur soweit wirklich erreicht. Beobachtete RSS/Peak-RSS, Anon/File/
+  Shmem, optional PSS, Host-MemAvailable und eigenen GPU-Speicher zuordnen.
+  Peakwerte verschiedener Zeitpunkte nicht zu einer fiktiven Summe addieren.
+- [ ] Bei Cap-Abbruch Cap, beobachteten Wert, Zeit, letzte Phase/Backend und
+  **Alter/Abstand des letzten Speichersamples** berichten. Nicht behaupten,
+  Anon/File sei exakt zum Killzeitpunkt gemessen worden, wenn die letzte
+  Messung älter ist. Fehlende Werte `unavailable`, nicht Null; Erfassungslücken
+  oder Telemetriefehler ausdrücklich von einem normalen Cap-Abbruch trennen.
+- [ ] Die Bild-Memmap von rund 2,54 GiB ist eine zu prüfende Residency-Hypothese.
+  File-Anstieg belegt keinen Leak; Anon-Anstieg allein ebenso wenig. Aus den
+  erreichten Phasen keine sichere Peakgrenze für den noch nicht gelaufenen Rest
+  extrapolieren. Instrumentierte Zeiten als solche kennzeichnen; Projektionen
+  bleiben Projektionen, keine gemessenen vollständigen Epochen.
+
+### H-M4-D — Entscheidung und verpflichtender Stopppunkt
+
+- [ ] **Verwertbarer Cap-Abbruch:** Diagnosebefund separat vom fehlgeschlagenen
+  H-Job melden. Der Versuch kann Erkenntnisse liefern, obwohl `aborted`/
+  Nichtnull-Exit/`h_acceptance_passed=false` korrekt bleiben. Aussagekraft anhand
+  echter Phasen-/Speicherdaten benennen, nicht jedes Abbruchartefakt automatisch
+  zur vollständigen Diagnose erklären.
+- [ ] Bei überwiegend file-backed Residency und realem Host-Spielraum einen
+  konkreten begründeten Cap-Vorschlag zur Entscheidung vorlegen; **nicht selbst
+  erhöhen**. Bei belegtem vermeidbarem Anon-Wachstum einen kleinen separaten
+  Ursachen-/Fixauftrag vorschlagen; kein pauschaler Refactor, Reclaim-/Flush-Trick
+  oder anderer Trainingsvertrag. Bei schlechter Evidenz zunächst genaue Lücke
+  melden; auch ein Diagnose-Rerun braucht Freigabe.
+- [ ] **Falls der Versuch vollständig durchläuft:** H nur anerkennen, wenn der
+  vorhandene Runner tatsächlich sämtliche H-Gates inklusive finaler exakter
+  Parität, Reload, GPU- und Pflichtdiagnosebelegen besteht. Dann diesen Lauf
+  verwenden, keinen automatisch redundanten zweiten H-Lauf starten. Ein einzelnes
+  gültiges Paar liefert einen instrumentierten Einzelvergleich, keine Streuung
+  oder automatisch produktionsreife Speedup-Zusage.
+- [ ] Datierter Nachtrag in `PERF1_RESULTS.md` mit privaten Artefaktpfaden,
+  Messung versus Hypothese, Exitcodes, offenen Punkten und Entscheidungsvorschlag;
+  Roadmap-Status nur anhand der tatsächlich erreichten Gates aktualisieren.
+  Hauptagent prüft Originalartefakte unabhängig. **Danach stoppen**: weiterer
+  Run, Cap-/Codeänderung, Commit/Push, Deployment oder Shutdown nur separat.
+
+## H-MR — Erledigtes Reparaturpaket vor H-M4 (historischer Vertrag)
 
 Nachtrag Andreas, Discord `1587945357042778143`, 30. Dezember 2026. **Dieser
-Abschnitt hat Vorrang. H-M1–M3 sind implementiert; nicht die ganze Telemetrie
+Abschnitt war der damalige Einstieg. H-M1–M3 sind implementiert; nicht die ganze Telemetrie
 erneut bauen.** Die neuen dokumentierten Resultate sind bislang CPU-/synthetische
 Tests der Instrumentierung. Ein neuer realer instrumentierter H-M4-Bericht mit
 `memory.jsonl` und `progress.json` liegt im geprüften lokalen Stand noch nicht
@@ -118,14 +253,14 @@ Normalisierung, Reihenfolge, Toleranz 0.0 und Ressourcen-Caps nicht ändern.
   Zuordnung privat sichern und in `PERF1_RESULTS.md` datiert verlinken. Erst die
   echten Anon/File-/Verlaufsdaten begründen eine Cap- oder Speicherfix-Entscheidung.
 
-**Stopppunkt:** H-MR1–M3 implementieren/testen, unabhängig prüfen; reale Diagnose
+**Historischer Stopppunkt (inzwischen geprüft):** H-MR1–M3 implementieren/testen, unabhängig prüfen; reale Diagnose
 separat beauftragen. Dieser Roadmap-Auftrag selbst startet weder Implementierung
 noch Run, Installation, Commit/Push, Deployment oder Shutdown.
 
 ## H-M — Bisherige Qwen-Todos nach dem RSS-Abbruch
 
 Nachtrag Andreas, Discord `1587900939501838377`, 30. Dezember 2026.
-**Aktueller Einstieg ist H-MR oben. H0 ist implementiert; nicht erneut reparieren.**
+**Aktueller Einstieg ist das neue H-M4-Paket oben. H0 nicht erneut reparieren.**
 Der reale `paired-epoch`-Versuch wurde vom Supervisor wegen RSS 4216,6 MiB über
 dem Cap 4096 MiB beendet (SIGKILL, Exit −9). Original privat:
 `var/market-trader/experiments/perf1h-paired/perf1h_ab.json`. Phasen/Backend am
@@ -231,7 +366,7 @@ verhaltensneutrale Beobachtungsschnittstelle erweitern; dann deren Tests ergänz
   vollständigen Epochen noch finale Parität/Reload. Alter Fehlschlag bleibt
   unverändert, neuer Befund als datierter Nachtrag in `PERF1_RESULTS.md`.
 
-**Aktueller Stopppunkt:** H-M1–M3 implementieren/testen und unabhängig prüfen;
+**Historischer Stopppunkt (Implementierung erledigt):** H-M1–M3 implementieren/testen und unabhängig prüfen;
 reale Diagnose und Cap-Entscheidung danach gesondert beauftragen. Dieser Auftrag
 ergänzt nur Todos, startet keinen Code, Run oder Git-Abschluss. Der ältere H0-
 Abschnitt darunter dokumentiert den inzwischen erledigten Nachweisfix.
