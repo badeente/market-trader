@@ -209,6 +209,82 @@ def _resolve_device_strict(device) -> torch.device:
             f"fallback: {exc}") from exc
 
 
+def _resolve_indexed_cuda_device(device, *, torch_cuda=None):
+    """A-DEVICE-1: resolve an INDEXLESS cuda device to the ACTUAL current
+    torch device index BEFORE any limiter/model/tensor work.
+
+    The real torch allocator API (``set_per_process_memory_fraction``)
+    rejects an indexless ``torch.device('cuda')`` with
+    ``ValueError: Expected a torch.device with a specified index or an
+    integer, but got:cuda`` — the exact failure of the real
+    ``learn1-input-corrected-20270101`` attempt. Rules:
+
+    * cpu / non-cuda devices pass through UNCHANGED — NO backend call;
+    * an explicit index (``cuda:1``) is PRESERVED — never replaced by the
+      current device;
+    * an indexless cuda request resolves through the injectable CUDA
+      backend's ``current_device()`` (production: ``torch.cuda``); the
+      result must be a real non-negative int, within ``device_count()``
+      when the backend exposes one;
+    * a missing/raising/invalid resolution FAILS CLOSED here — before any
+      stage work — instead of silently falling back to cpu/index 0.
+
+    ``torch_cuda`` is the injection seam for tests (fake backend);
+    production passes ``None`` and uses ``torch.cuda``.
+    """
+    dev = device if isinstance(device, torch.device) \
+        else torch.device(str(device))
+    if dev.type != "cuda":
+        return dev
+    if dev.index is not None:
+        return dev
+    cuda = torch_cuda if torch_cuda is not None else torch.cuda
+    current = getattr(cuda, "current_device", None)
+    if not callable(current):
+        raise LearningReadinessError(
+            "indexless cuda device requires a backend with current_device() "
+            "to resolve the actual device index — failing closed BEFORE any "
+            "limiter/model/tensor work (no silent cpu/index-0 fallback)")
+    try:
+        index = current()
+    except Exception as exc:
+        raise LearningReadinessError(
+            f"current CUDA device index unavailable for the indexless cuda "
+            f"request ({type(exc).__name__}: {exc}) — failing closed BEFORE "
+            f"any limiter/model/tensor work (no silent cpu/index-0 fallback)"
+        ) from exc
+    if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+        raise LearningReadinessError(
+            f"invalid current CUDA device index {index!r} for the indexless "
+            f"cuda request — failing closed BEFORE any limiter/model/tensor "
+            f"work (no silent cpu/index-0 fallback)")
+    count_fn = getattr(cuda, "device_count", None)
+    if callable(count_fn):
+        try:
+            count = count_fn()
+        except Exception as exc:
+            raise LearningReadinessError(
+                f"device_count unavailable while validating the current "
+                f"CUDA device index ({type(exc).__name__}: {exc}) — failing "
+                f"closed BEFORE any limiter/model/tensor work") from exc
+        if isinstance(count, bool) or not isinstance(count, int) \
+                or not 0 <= index < count:
+            raise LearningReadinessError(
+                f"current CUDA device index {index!r} outside the visible "
+                f"device range (device_count={count!r}) — failing closed "
+                f"BEFORE any limiter/model/tensor work")
+    return torch.device("cuda", index)
+
+
+def _resolve_stage_device(device, *, torch_cuda=None):
+    """Stage-body device resolution (A-DEVICE-1): strict availability
+    check FIRST (unchanged), then indexless-cuda resolution to the actual
+    current torch device index so the limiter, model placement and every
+    tensor input use the SAME indexed device. Fails closed before work."""
+    return _resolve_indexed_cuda_device(
+        _resolve_device_strict(device), torch_cuda=torch_cuda)
+
+
 def _place_model_on_device(model, device):
     """Place the model's parameters AND buffers on ``device`` so its weights
     and every input/perturbation tensor fed to it reside on the SAME device
@@ -235,7 +311,12 @@ def install_vram_limit(max_vram_mib, device, *, torch_cuda=None):
     re-checked at stage boundaries via the own allocator counters
     (``memory_reserved``/``memory_allocated`` and their peaks).
 
-    ``device`` must be the ACTUAL resolved device. ``cpu`` => honest
+    ``device`` must be the ACTUAL resolved device; an indexless ``cuda``
+    request is resolved (A-DEVICE-1) to the ACTUAL current torch device
+    index via the injectable backend's ``current_device()`` BEFORE any
+    device API is called — an explicit index is preserved, and an
+    unresolvable/invalid resolution FAILS CLOSED here (no silent
+    cpu/index-0 fallback). ``cpu`` => honest
     ``not_applicable`` (never a measured zero). A cuda device whose limit
     cannot be reliably installed/verified FAILS CLOSED here — before any
     stage work (no warn-and-continue, no silent raise, no foreign
@@ -243,9 +324,13 @@ def install_vram_limit(max_vram_mib, device, *, torch_cuda=None):
     (fake allocator); production passes ``torch.cuda``.
     """
     cap_mib = max_vram_mib
-    dev = device if isinstance(device, torch.device) else torch.device(str(device))
+    requested = device if isinstance(device, torch.device) \
+        else torch.device(str(device))
+    # A-DEVICE-1: resolve an indexless cuda request to the ACTUAL current
+    # torch device index BEFORE any device API work (fail-closed).
+    dev = _resolve_indexed_cuda_device(requested, torch_cuda=torch_cuda)
     record = {
-        "requested_device": str(dev),
+        "requested_device": str(requested),
         "resolved_device": str(dev),
         "cap_mib": cap_mib,
         "semantics": "OWN-process torch GPU caching allocator ONLY "
@@ -325,6 +410,10 @@ def check_vram_boundary(vram_record, device, *, torch_cuda=None):
                     vram_record, dict) else "no vram record"}
     dev = device if isinstance(device, torch.device) \
         else torch.device(str(vram_record["resolved_device"]))
+    # A-DEVICE-1: keep the counter reads on the SAME indexed device the
+    # limit was installed on (an indexless cuda request is resolved via
+    # the actual current device index, fail-closed).
+    dev = _resolve_indexed_cuda_device(dev, torch_cuda=torch_cuda)
     cuda = torch_cuda if torch_cuda is not None else torch.cuda
     cap_mib = float(vram_record["cap_mib"])
     try:
@@ -2039,7 +2128,10 @@ def run_input_stage(*, source_provider, array_cache_dir, output_dir,
     model/tensor allocation (fail-closed when not installable; honest
     ``not_applicable`` on cpu)."""
     spec = validate_spec(spec or ARM_CANDLES_EMA50)
-    device_obj = _resolve_device_strict(device)   # fails before any work
+    device_obj = _resolve_stage_device(device, torch_cuda=torch_cuda)
+    # A-DEVICE-1 (fail-closed): an indexless 'cuda' request is now the
+    # ACTUAL current torch device index here, so the limiter below AND
+    # every model/tensor placement use the SAME indexed device.
     if int(seed) != 0:
         raise LearningReadinessError("LEARN-1 contract pins seed 0")
     # LEARN-1R2: install the VRAM limit BEFORE any model/tensor allocation.
@@ -2240,7 +2332,9 @@ def run_tiny_fit_stage(*, source_provider, array_cache_dir, output_dir,
     device BEFORE any model/tensor allocation (fail-closed; honest
     ``not_applicable`` on cpu)."""
     spec = validate_spec(spec or ARM_CANDLES_EMA50)
-    device_obj = _resolve_device_strict(device)   # fails before any work
+    device_obj = _resolve_stage_device(device, torch_cuda=torch_cuda)
+    # A-DEVICE-1 (fail-closed): indexless 'cuda' resolved to the ACTUAL
+    # current torch device index BEFORE limiter/model/tensor work.
     if int(seed) != 0:
         raise LearningReadinessError("LEARN-1 contract pins seed 0")
     if max_updates > MAX_TINY_UPDATES:
@@ -2424,6 +2518,98 @@ def _read_cache_manifest_identity(array_cache_dir):
         return None
 
 
+def _validate_gpu_limiter_binding(vram_record, vram_snapshot, device,
+                                  configured_vram):
+    """LEARN-1R-S1 — strict, consistent validation of the BINDING parent
+    GPU-limiter paths ``resources.observed.vram_limit_record`` and
+    ``resources.observed.vram_observed_snapshot`` for a cuda device.
+
+    Returns a list of problems (empty = consistent). Checks:
+    * the record exists and is a dict (``None``/missing is NOT a successful
+      installation — no shadow path, no None-as-success);
+    * install status is ``installed`` AND ``enforced`` is True (a record
+      claiming installed-but-not-enforced is a contradiction);
+    * the record device matches the proof device (``resolved_device``/
+      ``requested_device`` start with ``cuda`` and, when the proof pins an
+      index, the index matches — ``cuda`` vs ``cuda:0`` are compatible);
+    * the configured limit (``cap_mib``) is a positive real number and, when
+      a configured ``max_vram_mib`` cap is present, agrees with it;
+    * the OWN-allocator semantics label is present (never total physical
+      VRAM);
+    * the required REAL measurement fields exist in the observed snapshot
+      (allocated/reserved + both peaks, status ok, device, cap) — a missing
+      measurement is NOT full GPU acceptance.
+    """
+    problems = []
+    if not isinstance(vram_record, dict):
+        problems.append("cuda proof lacks a resources.observed."
+                        "vram_limit_record dict — a missing/None limiter "
+                        "record is NOT a successful installation and means "
+                        "NO full GPU acceptance")
+        vram_record = {}
+    if vram_record.get("status") != "installed":
+        problems.append(f"cuda GPU limiter status "
+                        f"{vram_record.get('status')!r} is not 'installed' "
+                        "— NO full GPU acceptance")
+    if vram_record.get("enforced") is not True:
+        problems.append("cuda GPU limiter is not marked enforced — "
+                        "installation status/enforcement contradiction means "
+                        "NO full GPU acceptance")
+    record_device = str(vram_record.get("resolved_device")
+                        or vram_record.get("requested_device") or "")
+    if not record_device.startswith("cuda"):
+        problems.append(f"cuda GPU limiter record device {record_device!r} "
+                        "does not match the cuda proof device — wrong device "
+                        "means NO full GPU acceptance")
+    elif ":" in str(device) and ":" in record_device and \
+            record_device.split(":", 1)[1] != str(device).split(":", 1)[1]:
+        problems.append(f"cuda GPU limiter record device {record_device!r} "
+                        f"does not match the proof device {device!r} — wrong "
+                        "device index means NO full GPU acceptance")
+    cap = vram_record.get("cap_mib")
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) \
+            or cap <= 0:
+        problems.append(f"cuda GPU limiter cap_mib {cap!r} is not a positive "
+                        "real number — configured limit missing means NO "
+                        "full GPU acceptance")
+    elif configured_vram is not None:
+        try:
+            if float(cap) != float(configured_vram):
+                problems.append(f"cuda GPU limiter cap_mib {cap!r} "
+                                f"contradicts the configured max_vram_mib "
+                                f"{configured_vram!r} — contradictory cap "
+                                "means NO full GPU acceptance")
+        except (TypeError, ValueError):
+            problems.append("cuda GPU limiter cap_mib is not comparable "
+                            "with the configured max_vram_mib")
+    if "OWN-process" not in str(vram_record.get("semantics") or ""):
+        problems.append("cuda GPU limiter lacks the OWN-process allocator "
+                        "semantics label — it must never be sold as total "
+                        "physical VRAM")
+    if not isinstance(vram_snapshot, dict):
+        problems.append("cuda proof lacks a resources.observed."
+                        "vram_observed_snapshot dict — the required real GPU "
+                        "measurement is missing, which is NOT full GPU "
+                        "acceptance")
+        return problems
+    if vram_snapshot.get("status") != "ok":
+        problems.append(f"cuda VRAM observation status "
+                        f"{vram_snapshot.get('status')!r} is not 'ok' — the "
+                        "required real measurement is missing/failed")
+    for field in ("allocated_mib", "reserved_mib", "peak_allocated_mib",
+                  "peak_reserved_mib"):
+        value = vram_snapshot.get(field)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            problems.append(f"cuda VRAM observation lacks a real numeric "
+                            f"{field} — required GPU measurement field "
+                            "missing means NO full GPU acceptance")
+    snap_device = str(vram_snapshot.get("device") or "")
+    if snap_device and not snap_device.startswith("cuda"):
+        problems.append(f"cuda VRAM observation device {snap_device!r} does "
+                        "not match the cuda proof device")
+    return problems
+
+
 def _validate_final_parent_proof(body, *, expected_stage, expected_spec_signature,
                                  expected_seed, expected_arm):
     """STRICT validation of ONE final parent-completion proof (LEARN-1R4).
@@ -2475,22 +2661,45 @@ def _validate_final_parent_proof(body, *, expected_stage, expected_spec_signatur
             verified.get("on_disk_readback_matches") is not True:
         problems.append("final parent proof was not verified on disk")
     # --- resources: configured caps AND observed values, explicit missing ---
+    # LEARN-1R-S1: the SINGLE binding parent path for the GPU limiter is
+    # ``resources.observed.vram_limit_record`` (+ measurement
+    # ``resources.observed.vram_observed_snapshot``) — exactly the paths the
+    # parent builder writes. The child path ``child_report.resources.vram_limit``
+    # is a SEPARATE preliminary scope and is NEVER mixed into this parent-schema
+    # check. There is NO second/shadow path and ``None`` is never accepted as a
+    # successful installation.
     resources = body.get("resources")
     if not isinstance(resources, dict):
         problems.append("resources block missing")
         resources = {}
     device = str(body.get("device") or "")
-    vram_limit = resources.get("vram_limit")
-    if device.startswith("cuda"):
-        if not isinstance(vram_limit, dict) or \
-                vram_limit.get("status") != "installed":
-            problems.append("cuda proof lacks an installed OWN-allocator "
-                            "VRAM limit — mandatory GPU measurement missing "
-                            "means NO full GPU acceptance")
     observed = resources.get("observed")
     if observed is None:
         problems.append("resources.observed missing (must be present or "
                         "explicitly marked missing — never fabricated)")
+        observed = {}
+    elif not isinstance(observed, dict):
+        observed = {}
+    configured_caps = resources.get("configured_caps")
+    if not isinstance(configured_caps, dict):
+        configured_caps = {}
+    configured_vram = configured_caps.get("max_vram_mib")
+    if configured_vram is None and isinstance(body.get("caps"), dict):
+        configured_vram = body["caps"].get("max_vram_mib")
+    vram_record = observed.get("vram_limit_record")
+    vram_snapshot = observed.get("vram_observed_snapshot")
+    if device.startswith("cuda"):
+        problems.extend(_validate_gpu_limiter_binding(
+            vram_record, vram_snapshot, device, configured_vram))
+    elif isinstance(vram_record, dict) and \
+            vram_record.get("status") == "installed":
+        # cpu / non-cuda stays honest N/A: a GPU limiter is NOT required, but
+        # a record claiming an INSTALLED GPU limiter on a non-cuda device is a
+        # contradiction (cpu must be honest not_applicable, never a fabricated
+        # GPU install).
+        problems.append("non-cuda proof claims an installed GPU VRAM limiter "
+                        "— cpu/non-cuda must stay honest not_applicable (no "
+                        "fabricated GPU install)")
     # --- identities (must be present; never guessed from old reports) ---
     identities = body.get("identities")
     if not isinstance(identities, dict):
@@ -2675,7 +2884,9 @@ def run_curves_stage(*, source_run, array_cache_dir, output_dir,
     ``on_gate='raise'`` raises (CLI worker path); the default returns the
     sealed refused report."""
     spec = validate_spec(spec or ARM_CANDLES_EMA50)
-    device_obj = _resolve_device_strict(device)
+    device_obj = _resolve_stage_device(device, torch_cuda=torch_cuda)
+    # A-DEVICE-1 (fail-closed): indexless 'cuda' resolved to the ACTUAL
+    # current torch device index BEFORE limiter/gate/work.
     if int(seed) != 0:
         raise LearningReadinessError("LEARN-1 contract pins seed 0")
     # LEARN-1R2: the VRAM limit is installed BEFORE any model/tensor

@@ -319,6 +319,57 @@ lr_EXIT_ABORTED = 3
 lr_PARENT_FINAL_FORMAT = "market-trader.learning-readiness.parent-final.v1"
 
 
+def _vram_enforcement_evidence(child_report, max_vram_mib, device):
+    """A-DEVICE-2: derive the parent's VRAM-limiter status ONLY from
+    ACTUAL evidence — the child's own sealed resource record. A
+    configured method is NOT an installation proof:
+
+    * no cap configured => ``None`` (unchanged semantics);
+    * cpu / non-cuda => honest ``not_applicable`` (never a measured zero);
+    * cuda WITH a child record whose status is ``installed`` and
+      ``enforced`` is True => ``verified_installed`` (evidence-derived);
+    * cuda WITHOUT such a record (child died, report absent, record
+      missing or not installed) => ``not_verified`` — explicitly the
+      configured method only; NO success claim and NO invented precise
+      failure phase from the absence.
+
+    Historical parent reports are NEVER rewritten by this function; it
+    only shapes FUTURE outputs.
+    """
+    if max_vram_mib is None:
+        return None
+    dev = str(device or "")
+    if dev and not dev.startswith("cuda"):
+        return ("not_applicable: no OWN-process torch GPU allocator on a "
+                f"non-cuda device ({dev}); honest N/A — never a measured "
+                "zero")
+    record = None
+    if isinstance(child_report, dict):
+        resources = child_report.get("resources")
+        if isinstance(resources, dict):
+            candidate = resources.get("vram_limit")
+            if isinstance(candidate, dict):
+                record = candidate
+    if record is not None and record.get("status") == "installed" and \
+            record.get("enforced") is True:
+        return ("verified_installed: the child's own sealed resource record "
+                "(child_report.resources.vram_limit) reports "
+                "status=installed, enforced=true for device "
+                f"{record.get('resolved_device') or record.get('requested_device')}"
+                f" at cap {record.get('cap_mib')} MiB; the binding parent "
+                "path is resources.observed.vram_limit_record")
+    scope = (f"cuda device {dev}" if dev.startswith("cuda")
+             else "an unspecified device (none recorded in this supervision "
+                  "call)")
+    return (f"not_verified: the OWN-process torch GPU allocator limit "
+            f"(torch.cuda.set_per_process_memory_fraction + own-counter "
+            f"boundary checks) is the CONFIGURED method only for {scope} — "
+            "no verified child installation record exists in this report, "
+            "so installation is neither claimed nor denied beyond the "
+            "recorded evidence; see resources.observed."
+            "missing_measurements")
+
+
 def supervise_stage_command(command, *, output_dir, max_wall_seconds,
                             max_rss_mib, max_vram_mib=None,
                             max_output_bytes=None, poll_interval=0.05,
@@ -385,11 +436,11 @@ def supervise_stage_command(command, *, output_dir, max_wall_seconds,
         "wall_cap_seconds": max_wall_seconds,
         "rss_cap_mib": max_rss_mib,
         "vram_cap_mib": max_vram_mib,
-        "vram_enforcement": ("OWN-process torch GPU allocator limit installed "
-                             "by the child before allocations (see the "
-                             "child report's resources.vram_limit); N/A "
-                             "honestly on cpu"
-                             if max_vram_mib is not None else None),
+        # A-DEVICE-2: evidence-derived limiter status — the configured
+        # method is NEVER reported as installed without a real child
+        # resource record; cpu stays honest N/A.
+        "vram_enforcement": _vram_enforcement_evidence(
+            child_report, max_vram_mib, device),
         "output_bytes_captured": output_bytes,
         "output_budget_bytes": max_output_bytes,
         "auto_retries": 0,
@@ -463,26 +514,75 @@ def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _binding_content_equal(left, right) -> bool:
+    """LEARN-1R-S2: TYPE-STRICT deep equality for binding-content comparison.
+
+    * dicts: identical key SETS (key ORDER is presentation, not semantics)
+      and pairwise-equal values — a missing key is NEVER equal to a present
+      key (not even to a present ``null``);
+    * lists: identical length and pairwise-equal items (item order IS
+      semantic here);
+    * ``bool`` is NEVER equal to an int/float (``True != 1``, ``False != 0``);
+    * ``None`` equals nothing else;
+    * numbers compare EXACTLY — no blanket float tolerance — and int vs
+      float are distinct JSON types (``4096 != 4096.0``);
+    * strings compare exactly.
+    """
+    if isinstance(left, bool) or isinstance(right, bool):
+        return isinstance(left, bool) and isinstance(right, bool) \
+            and left == right
+    if left is None or right is None:
+        return left is None and right is None
+    if isinstance(left, dict) or isinstance(right, dict):
+        if not isinstance(left, dict) or not isinstance(right, dict):
+            return False
+        if set(left.keys()) != set(right.keys()):
+            return False
+        return all(_binding_content_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list) or isinstance(right, list):
+        if not isinstance(left, list) or not isinstance(right, list):
+            return False
+        if len(left) != len(right):
+            return False
+        return all(_binding_content_equal(a, b)
+                   for a, b in zip(left, right))
+    if isinstance(left, (int, float)) and isinstance(right, (int, float)):
+        return type(left) is type(right) and left == right
+    if type(left) is not type(right):
+        return False
+    return left == right
+
+
 def _verify_final_readback(readback, intended) -> bool:
-    """Verify the MANDATORY final fields of an on-disk readback against the
-    in-memory completion (identity + terminal state, not timestamps that the
-    writer itself stamps)."""
-    if not isinstance(readback, dict):
+    """LEARN-1R-S2: verify the FULL binding JSON content of the intended
+    final report against the actual on-disk readback — NOT a thin header
+    whitelist.
+
+    EVERY field of the intended completion is binding content: caps,
+    resources (configured caps, observed values/peaks, missing-flags),
+    all source/cache/stats/code identities, probe coverage, the embedded
+    child measurements, the learning verdict/inconclusive, the terminal
+    status and the final-verification fields. NO field is intentionally
+    excluded — the writer stamps the payload BEFORE each write, so the
+    intended object and the on-disk content must match exactly (the old
+    docstring's 'timestamps the writer stamps' exemption was never a real
+    divergence: those timestamps are fixed before the write they appear in).
+
+    Comparison rules: key order / whitespace / indentation are presentation
+    and ignored; there is NO blanket float tolerance (numbers compare
+    exactly, int vs float distinct); missing is never equal to null and
+    bool is never equal to int. The intended side is canonicalised through
+    the writer's own serialization semantics (``default=str``) so only
+    presentation-level conversions — never semantic ones — can differ.
+    """
+    if not isinstance(readback, dict) or not isinstance(intended, dict):
         return False
-    for key in ("format", "parent_final", "stage", "arm", "seed",
-                "spec_signature", "device", "execution_status", "exit_code",
-                "ema_ablation_auto_unlock"):
-        if readback.get(key) != intended.get(key):
-            return False
-    fin_r = readback.get("finalization")
-    fin_i = intended.get("finalization")
-    if not isinstance(fin_r, dict) or not isinstance(fin_i, dict):
+    try:
+        intended_canonical = json.loads(
+            json.dumps(intended, sort_keys=True, default=str))
+    except (TypeError, ValueError):
         return False
-    for key in ("child_pid", "child_killed", "work_completed",
-                "child_report_state", "auto_retries"):
-        if fin_r.get(key) != fin_i.get(key):
-            return False
-    return True
+    return _binding_content_equal(readback, intended_canonical)
 
 
 def _install_bounded_transcript(output_dir, max_bytes=262144):
