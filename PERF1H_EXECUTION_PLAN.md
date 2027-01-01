@@ -1,15 +1,39 @@
 # PERF-1H — ausführbarer Implementierungs- und Messvertrag für Qwen
 
+## Aktueller Verweis — 1. Januar 2027: H nicht wiederholen, zuerst LEARN-1R
+
+**H ist abgeschlossen.** Der aktuelle Qwen-Einstieg ist das begrenzte
+[LEARN-1R-Reparaturpaket](LEARN1_REPAIR_PLAN.md), Andreas
+`1588533465958326396`, mit [neuem Review-Befund](LEARN1_RESULTS.md).
+Vor B/C zuerst Bildproben-Coverage, wirksame GPU-Grenze, persistente finale
+Supervisor-Evidenz und striktes A+B-Gate reparieren, unabhängig prüfen und
+stoppen. Umsetzung/echte Runs benötigen eigene Freigaben; dieser Auftrag
+ändert nur Dokumentation. Keine erneute H-Arbeit oder Nutzung seines Caps
+als pauschale Genehmigung. Ältere Einstiege darunter sind historisch.
+
 Stand: 30. Dezember 2026. Dokumentationsauftrag Andreas, Discord
 `1587852519919329315`. **Neue Änderungen sind noch keine Umsetzung oder Run-Freigabe.**
 Dieser Vertrag präzisiert H aus [SERIE1_PERFORMANCE_PLAN.md](SERIE1_PERFORMANCE_PLAN.md).
 Ergebnisstand und erfolgreiche G-/Warm-Adapter-Nachweise:
 [PERF1_RESULTS.md](PERF1_RESULTS.md), insbesondere G-S2 und G-S3.
 
-## H-M4 — Aktueller Qwen-Auftrag: instrumentierter Speicherdiagnoseversuch
+## Abschlussstand — 31. Dezember 2026: H bestanden, weiter mit LEARN-1
+
+`perf1h-hm4run6144/perf1h_ab.json`: completed/Exit 0, H-Abnahme und Diagnose
+bestanden, primäre warme Epoche 149,63 s Legacy versus 23,42 s Array,
+Parität exakt bei Toleranz 0.0, Reload-/GPU-Belege vorhanden. Der RSS-Cap
+6144 MiB galt für diesen ausdrücklich freigegebenen Versuch, nicht pauschal
+für weitere Forschungsjobs. Originalbefunde: [PERF1_RESULTS.md](PERF1_RESULTS.md).
+
+**Die Abschnitte darunter sind historische Implementierungs-/Messverträge,
+keine erneuten offenen Qwen-Aufträge.** Neuer Einstieg nach Andreas' Auftrag
+`1588154025273204861`: [LEARN-1](CNN_LEARNING_READINESS_PLAN.md), Lernfähigkeit
+vor EMA-Ablation prüfen. H nicht wiederholen; keine Modellgüte aus Parität ableiten.
+
+## H-M4 — Vorheriger Qwen-Auftrag: instrumentierter Speicherdiagnoseversuch
 
 Nachtrag Andreas, Discord `1587975659836411927`, 30. Dezember 2026.
-**Dieser Abschnitt hat Vorrang. H-M1–M3 und H-MR1–MR3 sind implementiert;
+**Dieser Abschnitt hatte damals Vorrang. H-M1–M3 und H-MR1–MR3 sind implementiert;
 nicht erneut bauen.** Die nächste Arbeit ist Messung und Auswertung, kein
 weiteres vorsorgliches Optimierungs-/Refactor-Paket. Dieser Dokumentationsauftrag
 ist **keine Run-Freigabe**; zuerst das folgende konkrete Run-Manifest zur Freigabe

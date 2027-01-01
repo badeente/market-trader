@@ -1,8 +1,32 @@
 # Roadmap-Entwurf: ML-Experimentierumgebung für market-trader
 
-## Aktueller Nachtrag — 30. Dezember 2026: konkreter H-Vertrag
+## Aktueller Nachtrag — 1. Januar 2027: LEARN-1R für Qwen
 
-**Aktueller Qwen-Einstieg ist H-M4** in
+**Aktueller Einstieg: [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md).**
+Dokumentationsauftrag Andreas `1588533465958326396`; A ist nach Review nur
+teilweise abgenommen, kein Nachweis trainierten Lernens. Vor weiteren Fits
+R1–R5: Bildperturbationen tensorwirksam machen, eigenes GPU-Limit durchsetzen,
+finale Supervisor-Evidenz speichern, C strikt an A UND akzeptables B binden,
+unabhängige Regressionstests/Stopppunkt. [Befunde](LEARN1_RESULTS.md).
+
+Umsetzung und reale Diagnosejobs getrennt freigeben. Nach Umsetzung zuerst
+Review/STOPP und Entscheidung zum A-Nachweis, dann gegebenenfalls B separat.
+Kein direkter C-/EMA-Start, keine H-Wiederholung, kein Deployment oder Git-Push.
+
+## Vorheriger Nachtrag — 31. Dezember 2026: LEARN-1
+
+**H abgeschlossen; aktueller Qwen-Einstieg ist**
+[CNN_LEARNING_READINESS_PLAN.md](CNN_LEARNING_READINESS_PLAN.md).
+Andreas, Discord `1588154025273204861`: vor dem nächsten EMA-Vergleich
+Eingabe-/Branch-Reaktion, Tiny-Set-Lernfähigkeit und Train-/Val-Lernkurven
+prüfen. Keine voreilige Underfitting-/EMA-Wertung; H belegt Äquivalenz und
+Performance, nicht das Lernen eines nutzbaren Marktsignals. Vertrag enthält
+begrenzte Dateiscope/APIs, Tests, vorgeschlagene Ressourcenlimits, unabhängige
+Abnahme und separate Run-Freigaben. Kein automatischer Sweep/Deployment.
+
+## Vorheriger Nachtrag — 30. Dezember 2026: konkreter H-Vertrag
+
+**Damals war der Qwen-Einstieg H-M4** in
 [PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md): H-MR ist erledigt und
 fokussiert unabhängig getestet. Nächste Arbeit ist Manifest/Preflight und nach
 separater Freigabe genau ein instrumentierter Diagnoseversuch, keine weitere

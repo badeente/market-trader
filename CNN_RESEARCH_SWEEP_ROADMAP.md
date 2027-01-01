@@ -1,10 +1,48 @@
 # CNN-Forschung & Run-Sweeps — Roadmap (Plan, kein Code)
 
+## Aktuelle Priorität — 1. Januar 2027: LEARN-1R vor weiteren Fits
+
+**Qwen zuerst [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md) lesen lassen.**
+Andreas `1588533465958326396`: vier Review-Lücken als begrenztes R1–R5-Paket
+vorbereiten. A/input liefert Reaktionen am untrainierten Modell, aber nur
+9/16 echte Bildänderungen; VRAM-Enforcement, finale Parent-Persistenz und
+A+B-Voraussetzung für C müssen repariert/geprüft werden.
+Aktuelle Evidenz: [LEARN1_RESULTS.md](LEARN1_RESULTS.md).
+
+Reihenfolge: separate Umsetzungsfreigabe → R1–R5 mit synthetischen Tests →
+unabhängiges Review/STOPP → Entscheidung zum neuen A-Nachweis → B mit eigenem
+Run-Manifest → B-Interpretation → C mit eigener Freigabe. Dieser Auftrag
+ändert nur Dokumentation, startet weder Implementierung noch Runs. H bleibt
+abgeschlossen; kein EMA-Sweep oder pauschaler Underfitting-Befund.
+
 Planungsstand: 30. Dezember 2026. **Neue Planpakete sind noch keine Umsetzung.**
 Kein Code, keine Deployments, keine Fits daraus abgeleitet. Freigaben pro
 Phase erfolgen separat (mensch-im-Loop, wie bei AP9).
 
-## Aktuelle Priorität — 30. Dezember 2026: H operativ vorbereiten
+## Vorherige Priorität — 31. Dezember 2026: LEARN-1 vor EMA-Ablation
+
+Andreas, Discord `1588154025273204861`: erst prüfen, ob Eingabeänderungen
+ankommen und das Modell ausreichend lernen kann; EMA nicht voreilig abwerten.
+Qwen-Vertrag: [CNN_LEARNING_READINESS_PLAN.md](CNN_LEARNING_READINESS_PLAN.md).
+
+**H ist abgeschlossen:** `perf1h-hm4run6144`, Exit 0, exakte Parität,
+gemessene 6,39-fache warme Epochenbeschleunigung; keine Modellgüte-Aussage.
+H/H-M4 nicht wiederholen. Neuer Auftrag in Reihenfolge:
+1. **LEARN-1A:** echte Roh-/Tensoränderungen, gewollte Invarianzen und feste
+   Modellprognosen auseinanderhalten; Bild-/EMA-Zweig getrennt untersuchen.
+2. **LEARN-1B:** Tiny-TRAIN-Fit und getrennte synthetische Signal-Kontrollen,
+   vorab feste Lern-/Schrittgrenzen, Gradienten und tatsächliche Updates prüfen.
+3. **LEARN-1C:** nach Freigabe ein unveränderter EMA-Arm mit konsistenten
+   Train-/Val-Lernkurven, Baselines und Best-Checkpoint-Auswertung.
+4. **LEARN-1D:** unabhängiges Review und befundabhängige Entscheidung; erst
+   danach Rückkehr zur korrigierten Serie 1, kein automatischer Feature-Sweep.
+
+Fenster bleibt acht M15-Kerzen, Ziel zwei Kerzen voraus; EMA50 ist ein aktueller
+normalisierter Skalar, keine Kurve. Keine neue Darstellung/Architektur/Lernrate
+oder Verlängerung ohne eigenen Auftrag. Dokumentation ist keine Umsetzung oder
+Run-Freigabe; konkrete vorgeschlagene APIs, Tests, Budgets und Stopps im Vertrag.
+
+## Vorherige Priorität — 30. Dezember 2026: H operativ vorbereiten
 
 **Vorrangiger nächster Schritt: H-M4** in
 [PERF1H_EXECUTION_PLAN.md](PERF1H_EXECUTION_PLAN.md): H-MR ist implementiert

@@ -1,5 +1,15 @@
 # PERF-1 — Datenpipeline messen und gezielt beschleunigen
 
+## Aktueller Qwen-Einstieg — 1. Januar 2027: LEARN-1R
+
+H bleibt abgeschlossen. Nach dem unabhängigen Review des ersten A/input-Runs
+hat [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md) Vorrang vor den älteren
+LEARN-Folgeschritten darunter: tensorwirksame Bildproben, echtes VRAM-Limit,
+persistenter Parent-Abschluss und striktes A+B-Gate, danach unabhängige Tests
+und STOPP. [Aktueller Befund](LEARN1_RESULTS.md), Andreas
+`1588533465958326396`. Nur Dokumentationsfreigabe; keine Implementierung,
+automatischen A-/B-/C-Runs, H-Wiederholung oder EMA-Ablation daraus ableiten.
+
 Stand: 30. Dezember 2026. **Neue Folgepakete sind noch keine Ausführung.**
 Dokumentationsauftrag: Andreas, Discord `1587204804541808651`.
 
@@ -9,9 +19,21 @@ Einordnung: [CNN-Roadmap](CNN_RESEARCH_SWEEP_ROADMAP.md),
 Die eingefrorenen Forschungsentscheidungen in
 [CNN_RESEARCH_PHASE1_CONTRACT.md](CNN_RESEARCH_PHASE1_CONTRACT.md) bleiben erhalten.
 
-## Aktueller Qwen-Einstieg — 30. Dezember 2026: H-Ausführungspaket
+## Vorheriger Qwen-Einstieg — 31. Dezember 2026: Lernfähigkeit vor Ablation
 
-**Aktuell: H-M4 vorbereiten und separat freigeben lassen**, nicht nochmals
+**PERF-1H abgeschlossen**, siehe [PERF1_RESULTS.md](PERF1_RESULTS.md):
+`perf1h-hm4run6144`, Exit 0, Parität 0.0, gemessener warmer Epochenvergleich
+149,63 s versus 23,42 s (ein instrumentiertes Paar, keine Güte-/Streuungszusage).
+Nicht erneut messen/implementieren. Neuer vorrangiger Forschungs-Zwischenschritt:
+[LEARN-1 für Qwen](CNN_LEARNING_READINESS_PLAN.md), Andreas
+`1588154025273204861`: Eingabetraces → begrenzter Tiny-Fit/Positivkontrollen →
+Lernkurven → unabhängige Interpretation, erst dann EMA-Ablation. Vorhandene
+Array-Anbindung nutzen; Underfitting und allgemeiner EMA-Nutzen sind noch offen.
+Kein neuer Run, keine automatische Übernahme des H-Budgets aus diesem Auftrag.
+
+## Vorheriger Qwen-Einstieg — 30. Dezember 2026: H-Ausführungspaket
+
+**Damals: H-M4 vorbereiten und separat freigeben lassen**, nicht nochmals
 Telemetrie implementieren. H-MR ist erledigt; Parent-Nachweis: 14 fokussierte
 Tests bestanden, Exit 0. Der neue vorrangige Auftrag in
 [PERF1H_EXECUTION_PLAN.md — H-M4](PERF1H_EXECUTION_PLAN.md) (Andreas

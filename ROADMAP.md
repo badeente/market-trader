@@ -1,10 +1,18 @@
 # Roadmap: reproduzierbare Trading-Forschung und Backtests
 
+> **Aktueller Qwen-Einstieg (01.01.2027): [LEARN-1R-Reparaturpaket](LEARN1_REPAIR_PLAN.md).**
+> Nach dem nur teilweise abgenommenen A/input-Run zuerst vier Harness-Lücken
+> mit R1–R5 und unabhängigen Tests schließen, dann stoppen. Umsetzung separat
+> freigeben; kein neuer Run aus diesem Dokumentationsauftrag. Erst über einen
+> korrigierten A-Nachweis entscheiden, danach B/C je separat freigeben.
+> [Aktuelle Befunde](LEARN1_RESULTS.md); PERF-1H bleibt abgeschlossen.
+
 > Historischer Architektur-/Backtestplan. Der aktuelle Lieferstand nach AP1–AP8C, bewusst zurückgestellte Funktionen und neue Freigabegrenzen stehen in [EXPERIMENT_WORKBENCH_ROADMAP.md](EXPERIMENT_WORKBENCH_ROADMAP.md). Ältere Inventur- und Offen-Aussagen unten beschreiben ihren damaligen Stand, nicht automatisch den heutigen Projektstatus.
 
-> Nächster CNN-Forschungs-Zwischenschritt (30.12.2026): [PERF-1H für Qwen —
-> echter Warm-A/B-Runner, feste Kalibrierung, Budgetentscheidung und
-> vollständiges Abschlussgate](PERF1H_EXECUTION_PLAN.md).
+> Nächster CNN-Forschungs-Zwischenschritt (31.12.2026): [LEARN-1 für Qwen —
+> Eingabereaktion, Tiny-Set-Lernfähigkeit und Train-/Val-Lernkurven vor der
+> EMA-Ablation](CNN_LEARNING_READINESS_PLAN.md). PERF-1H ist abgeschlossen;
+> sein Vertrag bleibt als [historischer Nachweis](PERF1H_EXECUTION_PLAN.md).
 > Reihenfolge und Freigabegrenzen: [CNN_RESEARCH_SWEEP_ROADMAP.md](CNN_RESEARCH_SWEEP_ROADMAP.md).
 
 Stand 2026-11-11 · M4-Strategiewechsel und Pullback-Portierung geprüft
