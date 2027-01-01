@@ -567,7 +567,7 @@ def _mse_over(model, cache, start: int, end: int, spec: dict,
 def fit_v2_model(cache, train, validation, spec: dict, *,
                  seed: int, epochs: int, batch_size: int = DEFAULT_BATCH_SIZE,
                  patience=None, device="cpu", backend=INPUT_BACKEND_LEGACY,
-                 phase_observer=None):
+                 phase_observer=None, learning_observer=None):
     """Deterministic memory-bounded MSE fit; returns (model, info).
 
     Sequential MINI-BATCH Adam: each epoch walks the train rows in fixed
@@ -601,6 +601,24 @@ def fit_v2_model(cache, train, validation, spec: dict, *,
     never swallowed). With ``phase_observer=None`` (the default) the
     historical code path is behaviourally UNCHANGED: no observer call is
     ever made and every returned value is identical.
+
+    ``learning_observer`` (LEARN-1 trainer extension, OPTIONAL,
+    keyword-only, DEFAULT ``None``) is a MEASURING-ONLY callback
+    ``observer(model, epoch_index, validation_mse)`` for interpretable
+    learning curves. It is invoked EXACTLY ONCE before the first update with
+    ``epoch_index=-1`` and ``validation_mse=None`` — so the observer can
+    measure initial TRAIN/validation MSE on the ACTUAL model (never a
+    rebuilt state) — and once AFTER each epochal validation and BEFORE the
+    next update, carrying that epoch's validation MSE. The observer must not
+    trigger updates or consume RNG, must not permanently change model state
+    or mode, and any exception it raises PROPAGATES (aborts the fit, never
+    swallowed). With ``learning_observer=None`` (the default) NO extra
+    evaluation happens and every update and returned value is IDENTICAL to
+    the historical path — the existing ``phase_observer`` alone does NOT pass
+    a model and is insufficient for curves. Restored-best-state evaluation
+    on the returned model is the WRAPPER's job (see
+    ``market_trader.learning_readiness.run_curves_machinery``), not this
+    function's.
     """
     validate_spec(spec)
     backend = _require_backend(backend)
@@ -649,6 +667,13 @@ def fit_v2_model(cache, train, validation, spec: dict, *,
         if phase_observer is not None:
             phase_observer(phase, event, epoch_index)
 
+    # LEARN-1 learning-curve observer: ONE measuring-only call BEFORE the
+    # first update (epoch_index=-1, validation_mse=None) so the observer can
+    # measure initial TRAIN/validation MSE on the ACTUAL model. Errors
+    # propagate; with None NO call is ever made and nothing below changes.
+    if learning_observer is not None:
+        learning_observer(model, -1, None)
+
     best_mse = float("inf")
     best_state = None
     stale = 0
@@ -669,6 +694,10 @@ def fit_v2_model(cache, train, validation, spec: dict, *,
         val_mse = _mse_over(model, cache, val_start, val_end, spec, batch_size,
                             device=device, backend=backend)
         _notify("validation_epoch", "end", epoch_index)
+        # AFTER epochal validation and BEFORE the next update: hand the live
+        # model to the learning observer with this epoch's validation MSE.
+        if learning_observer is not None:
+            learning_observer(model, epoch_index, val_mse)
         if val_mse < best_mse - 1e-12:
             best_mse = val_mse
             best_state = {k: v.detach().clone() for k, v in
