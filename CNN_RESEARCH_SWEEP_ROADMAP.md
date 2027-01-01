@@ -1,6 +1,36 @@
 # CNN-Forschung & Run-Sweeps — Roadmap (Plan, kein Code)
 
-## Aktuelle Priorität — 1. Januar 2027: LEARN-1R vor weiteren Fits
+## Aktuelle Priorität — 1. Januar 2027: A-DEVICE nach technischem A-Abbruch
+
+Qwen-Einstieg: **[LEARN1_REPAIR_PLAN.md — A-DEVICE-1–3](LEARN1_REPAIR_PLAN.md)**,
+Andreas `1588613920589877319`. A-CORRECTED scheiterte vor Input-Proben mit
+Exit 2 an indexlosem `cuda` für den Allocator. AMD/ROCm bleibt unverändert;
+internen Torch-Index korrekt auflösen, API-nah testen und Limiter-Status ehrlich
+berichten. Nach separat genehmigter Umsetzung unabhängig prüfen/STOPP, dann
+neues A-Manifest vorschlagen. [Befund](LEARN1_RESULTS.md). Jetzt nur Doku,
+kein Run/Retry, größere Caps, Stack-Wechsel oder B/C/EMA/H-Neustart.
+
+## Vorherige Priorität — 1. Januar 2027: A-CORRECTED vor B
+
+Qwen-Einstieg: **[CNN_LEARNING_READINESS_PLAN.md — A-CORRECTED-1–4](CNN_LEARNING_READINESS_PLAN.md)**,
+Andreas `1588577328206839950`. Die beiden R-S-Lücken sind synthetisch geprüft
+geschlossen; nicht erneut reparieren. Jetzt konkretes Manifest/Pfade/Identitäten
+und Caps vorbereiten, separate Freigabe abwarten, dann genau einen echten GPU-
+Input-Lauf auswerten. Nach unabhängiger A-Abnahme STOPP; B erst separat mit
+Tiny-Fit plus zwei Kontrollen freigeben. [Evidenz](LEARN1_RESULTS.md).
+Dieser Dokumentationsauftrag startet keinen Run, kein B/C/EMA/H-Neulauf.
+
+## Vorherige Priorität — 1. Januar 2027: LEARN-1R-S vor weiteren Fits
+
+Qwen-Einstieg: **R-S1–R-S3 oben in [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md)**,
+Andreas `1588554708812046458`. R1–R5 sind implementiert; jetzt nur die beiden
+nachgestellten Übergaben reparieren: GPU-Bericht→Gate und vollständiger
+Final-Readback, mit echten Produzent-Verbraucher- und Mutationstests. Aktuelle
+[Abnahme ist eingeschränkt](LEARN1_RESULTS.md). Nach separater Umsetzung
+unabhängiges Review/STOPP, danach A-Manifest entscheiden; kein automatisches
+A/B/C, kein H-Neulauf. Dieser Nachtrag startet weder Codearbeit noch Runs.
+
+## Vorherige Priorität — 1. Januar 2027: LEARN-1R vor weiteren Fits
 
 **Qwen zuerst [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md) lesen lassen.**
 Andreas `1588533465958326396`: vier Review-Lücken als begrenztes R1–R5-Paket

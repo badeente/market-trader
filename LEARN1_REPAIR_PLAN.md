@@ -1,9 +1,284 @@
 # LEARN-1R — begrenztes Reparaturpaket für Qwen vor weiterem Training
 
+## Aktueller Qwen-Auftrag — 1. Januar 2027: A-DEVICE-1–3
+
+Andreas, Discord `1588613920589877319`: nächste Schritte nach dem gescheiterten
+A-CORRECTED-Versuch konsumierbar dokumentieren. **Nur Dokumentationsauftrag;
+Umsetzung und neuer Run benötigen getrennte ausdrückliche Freigaben.**
+Nach Umsetzungs-Go nur das kleine Device-/Reporting-Paket unten bearbeiten,
+mit synthetischen Tests nachweisen und zur unabhängigen Abnahme STOPP.
+Kein automatischer Wiederholungsversuch, kein B/C und keine größere Reparatur.
+
+### Verifizierter Ausgangspunkt und unveränderter AMD-Stack
+
+- Ein echter öffentlicher `input`-Versuch ist erfolgt:
+  `learn1-input-corrected-20270101`, finaler Parent `failed`/Exit **2**,
+  `child_report=null`, `work_completed=false`, Coverage fehlend,
+  `learning_readiness_passed=null`, `ema_ablation_auto_unlock=false`.
+  Abbruch während der Limiter-Installation vor den Input-Messungen, nicht wegen
+  bewiesener RAM-/VRAM-Überschreitung und nicht als negativer Lernbefund.
+- Original-Parent/Worker-/Launcher-Logs liegen privat unter
+  `/home/hermes/workspace/var/market-trader/experiments/learn1-input-corrected-20270101/`.
+  Unabhängiges Review: `reviews/learn1-a-corrected-attempt-review-20270101.md`
+  relativ zur privaten Basis `/home/hermes/workspace/var/market-trader/`.
+- `install_vram_limit` reicht ein indexloses `torch.device('cuda')` an den
+  Allocator-Setter weiter. Originalfehler: `Expected a torch.device with a
+  specified index or an integer, but got:cuda`. Der Fake-Allocator setzte
+  diese API-Regel nicht durch. Dieselbe Fehlerklasse wurde am echten Helper
+  mit strengerem Fake reproduziert; explizites synthetisches `cuda:2` funktionierte.
+- **Hardware bleibt AMD RX 7900 XTX mit ROCm/HIP.** `torch.cuda`/`cuda` sind
+  hier die PyTorch-API-Namen, keine Auswahl einer NVIDIA-GPU. Keine CUDA-
+  Treiberinstallation, kein Torch-/ROCm-/OS-Wechsel und kein CPU-Fallback.
+- Die unabhängige lokale Indexregel-Probe lief mit **Torch 2.15.0+cpu**; der
+  echte Zielversuch ist als **2.9.1+rocm6.3** dokumentiert. CPU-/Fake-Beleg
+  nicht als echten Ziel-GPU-Replay ausgeben. R-S-Schema-/Readback-Fixes erhalten.
+
+### Dateiscope und Vorgehen
+
+`AGENTS.md`/Graphify-first und aktuellen Arbeitsbaum zuerst prüfen. Bestehende
+uncommittete Änderungen inventarisieren und bewahren. Nach Umsetzungs-Go:
+- `src/market_trader/learning_readiness.py`: kleine interne Geräteauflösung,
+  `install_vram_limit`, unmittelbar betroffene Geräte-/Counter-Verdrahtung.
+- `scripts/serie1_learning_readiness.py`: ausschließlich ehrliche Anzeige der
+  konfigurierten versus nachgewiesenen VRAM-Durchsetzung im Parent-Bericht.
+- `tests/test_learning_readiness_r_repair.py` bzw. eng begrenzte neue Tests;
+  aktuelle Ergebnis-/Statusdoku.
+
+Trainer, Modell, Rezept, Targets, Lernrate, Normalisierung, Sample-Auswahl,
+Perturbationsgrenzen, geteilter Supervisor, Caches und historische Artefakte
+unverändert lassen. Größerer Scope ist eine neue Entscheidung, kein Nebenfix.
+
+### A-DEVICE-1 — implizites CUDA-Gerät intern korrekt auflösen
+
+- [ ] Die öffentliche CLI bleibt bei `--device cuda`/`cpu`. **Nicht** als
+  Workaround `--device cuda:0` empfehlen: die aktuelle CLI erlaubt diesen Wert
+  nicht. Keine neue Device-/Backend-Auswahl zur Umgehung des Fehlers einführen.
+- [ ] Ein indexloses CUDA-Device vor Limiter-/Model-/Tensorarbeit auf den
+  tatsächlichen aktuellen **Torch-Geräteindex** auflösen, beispielsweise über
+  das injizierbare CUDA-Backend und dessen `current_device()`. Eine explizite
+  Indexangabe intern erhalten; sie darf nicht durch den aktuellen Index ersetzt
+  werden. Nicht GPU 0 fest verdrahten und nicht sysfs `card1` auf `cuda:1` abbilden.
+- [ ] Aufgelöstes indexiertes Device konsistent für Properties, Allocator-
+  Setter, Peak-Reset, aktuelle/Peak-Counter und Model-/Tensoreingaben verwenden.
+  Keine globale Umschaltung eines fremden Jobs oder Installation anderer Treiber.
+  Rohanforderung und tatsächlich aufgelöstes Device getrennt nachvollziehbar
+  berichten; `resolved_device` darf nicht wieder nur indexlos `cuda` behaupten.
+- [ ] CPU-Pfad unverändert/ehrlich N/A. Nicht verfügbare, fehlerhafte oder
+  ungültige aktuelle Geräteauflösung fail-closed vor Stage-Arbeit stoppen,
+  nicht still auf CPU/Index 0 ausweichen. Bestehende Caps und Allocator-Semantik
+  unverändert; echte Device-API-Ausnahmen nicht verschlucken.
+- [ ] **RED→GREEN am tatsächlichen Helper/öffentlichen Request-Typ:** strenger
+  Fake lehnt indexlose Setter-Argumente wie die Ziel-API ab. Mit aktuellem
+  Mock-Index **2** muss `cuda` nach Fix als explizites `cuda:2` beim Setter und
+  den weiteren GPU-APIs ankommen; unveränderter Code muss den Originalfehler
+  reproduzieren. Keine großzügigere Fake-Regel zum Grünmachen.
+- [ ] Weitere Pflichtfälle: explizites `cuda:1` bei aktuellem Mock-Index 2
+  bleibt 1; CPU ruft keine GPU-Auflösung auf; Auflösung wirft/ungültiger Index;
+  Setter-/Telemetry-Fehler; Limitinstallation weiterhin vor Model-/Tensor-
+  Allokationen. Keine echten Markt-Fits oder OOM-Stresstests aus Unit-Tests.
+
+### A-DEVICE-2 — Limiter-Status im Fehlerbericht nicht als installiert ausgeben
+
+- [ ] Der fehlgeschlagene Original-Parent enthält im Feld
+  `supervision.vram_enforcement` noch pauschal den Text, der Limiter sei vom
+  Child installiert worden. Konfigurierte Methode ist kein Installationsbeleg.
+- [ ] Text/Felder aus tatsächlicher Evidenz ableiten oder ausdrücklich als
+  **konfigurierte Methode, nicht nachgewiesen** kennzeichnen. Bei fehlendem
+  Child-/Installationsdatensatz `not_verified`/fehlend sagen, weder Erfolg noch
+  eine aus Abwesenheit erfundene präzise Fehlerphase behaupten. Vorhandenes
+  originales Worker-Fehlerlog erhalten. Installiert/nachgewiesen nur bei
+  passendem echten Ressourcenrecord; CPU bleibt N/A.
+- [ ] Regression: Installationsfehler vor Child-Bericht → Parent fehlgeschlagen,
+  echter Nichtnull-Exit, kein bestätigtes Enforcement; installierter Record
+  → korrekter belegter Status; CPU-N/A. Vollständigen Readback und die
+  kanonischen R-S-GPU-Feldpfade nicht schwächen. Original-Fehlerbericht nicht
+  rückwirkend umschreiben, sondern erst zukünftige Ausgaben korrigieren.
+
+### A-DEVICE-3 — unabhängige Abnahme, neues Manifest und STOPP
+
+- [ ] Neue Index-/Status-Tests RED→GREEN und bestehende Repair-/Gate-/Readback-
+  Tests mit echten Commands, Interpreter, Exitcodes und Skips dokumentieren.
+  Lokal/CPU/Fake versus Ziel-ROCm-Version explizit unterscheiden. Historische
+  83-Testzahl nicht als frisch ausgeführtes Ergebnis kopieren.
+- [ ] Parent muss Indexregel und Nichtnull-Indexfall sowie Fehlerstatus selbst
+  nachstellen; relevante bestehende Trainer-/Array-/Normalisierungsregressionen
+  angemessen prüfen. Testbudgets vorab festlegen, Timeouts ehrlich melden.
+  Graphify nach Codeänderungen aktualisieren; Scope-/Artefaktinventar prüfen.
+- [ ] `LEARN1_RESULTS.md` um Fix und reale Testbelege ergänzen. Stand klar:
+  erster korrigierter GPU-Versuch **failed**, noch keine Input-Coverage-/Lern-
+  Abnahme. Positive Fehlerbehandlung nicht als erfolgreichen GPU-Limiter oder
+  als Modellgüte verkaufen. Frühere Manifeste/Abnahmen historisch einordnen.
+- [ ] Nach Abnahme genau **einen neuen A/input-Versuch nur vorschlagen**:
+  neue konkrete Codehashes, erneut geprüfte Source-/Cache-/Zielbindungen und
+  ein neuer freier privater Outputpfad. Der schon benutzte Pfad
+  `/data/hermes-ai/market-trader/experiments/learn1-input-corrected-20270101`
+  bleibt unverändert erhalten. Seine Freigabe wurde für den dokumentierten
+  Versuch genutzt; daraus kein Retry-Recht ableiten.
+- [ ] Caps nicht erhöhen: alte 900 s / 6144 MiB RSS / 4096 MiB eigener GPU-
+  Allocator / 256 MiB Output sind Referenz für eine neue ausdrückliche
+  Entscheidung. Offenen Child-/Gesamtjob-Scope aus dem letzten Manifest
+  erneut offenlegen, nicht still als Gesamtgarantie ausgeben.
+- [ ] **Nach Fix/Testbericht/Manifestvorschlag STOPP.** Kein GPU-Host-Wakeup,
+  Transfer, neuer echter Versuch, Cache-Neubau, Shutdown, Commit/Push oder
+  Deployment ohne passende separate Freigabe. Kein B/C-/EMA-/H-Start.
+  Ein später genehmigter A-Rerun benutzt den bestehenden öffentlichen
+  Supervisorpfad, keinen internen Worker und keinen ungeschützten Zusatz-Smoke.
+
+## Vorheriger Übergang — 1. Januar 2027: A-CORRECTED statt erneuter Reparatur
+
+Die beiden R-S-Befunde sind im zuletzt unabhängig geprüften synthetischen
+Umfang behoben: **83 passed / 1 skipped in 9.22 s**, Exit 0; Parent-Builder→
+Validator positiv, einzelne Ressourcen-/Cache-/Cap-Mutationen negativ geprüft.
+Keine weitere R1–R5-/R-S-Reparaturrunde für diese Befunde beginnen.
+
+**Aktueller Qwen-Vertrag: [CNN_LEARNING_READINESS_PLAN.md — A-CORRECTED-1–4](CNN_LEARNING_READINESS_PLAN.md).**
+Andreas `1588577328206839950`: nur nächste Schritte dokumentieren. Zuerst ein
+konkretes Manifest vorlegen, dann separate Ausführungsfreigabe abwarten; nach
+genau einem genehmigten A/input-Run unabhängig auswerten und STOPP vor B.
+Synthetische Abnahme ist weder echter GPU-Lauf noch Lernnachweis. Die folgenden
+Reparaturabschnitte bleiben historische Verträge, keine offenen Neubauaufträge.
+
+## LEARN-1R-S — vorheriges Folgepaket nach dem Repair-Review
+
+**Vorrangiger Qwen-Einstieg, 1. Januar 2027.** Andreas, Discord
+`1588554708812046458`, beauftragt diesen Dokumentationsnachtrag. **Keine
+Implementierungs-, Run-, Installations-, Transfer-, Commit-/Push- oder
+Deployment-Freigabe daraus ableiten.** Umsetzung braucht ein eigenes Go.
+Danach ausschließlich **R-S1–R-S3** liefern und zur unabhängigen Prüfung stoppen.
+
+R1–R5 sind inzwischen implementiert und fokussiert getestet. **Nicht das ganze
+Reparaturpaket erneut bauen.** Die dokumentierte pauschale Abnahme ist durch
+zwei nachgestellte Übergabefehler eingeschränkt. Neuer korrigierter A-/GPU-Run
+ist in den vorliegenden Artefakten nicht nachgewiesen; `A-CORRECTED` bleibt ein
+Vorschlag, kein Lernresultat. Aktueller Befund: [LEARN1_RESULTS.md](LEARN1_RESULTS.md).
+
+### Ausgangspunkt und begrenzter Dateiscope
+
+Geprüfter Stand: `35bf8df` (Implementierung), `dab7043` (Doku). Vor Bearbeitung
+aktuellen HEAD/Status und tatsächliche Bytes erfassen, nicht still auf diese
+Commits zurücksetzen. `AGENTS.md`/Graphify-first weiter beachten. Bestehende
+Perturbations-, Allocator-, Trust-, Spawn- und A+B-Gate-Fixes erhalten.
+
+Primärer Scope nach Umsetzungs-Go:
+- `scripts/serie1_learning_readiness.py`: `_build_parent_final`,
+  `_verify_final_readback`, finaler Persistenzpfad.
+- `src/market_trader/learning_readiness.py`: `_validate_final_parent_proof`
+  und nur unmittelbar erforderliche Schema-/Gate-Verbindungen.
+- `tests/test_learning_readiness_r_repair.py` bzw. eng abgegrenzte neue Tests;
+  Ergebnis-/Statusdoku. Gemeinsamen Supervisor, Trainer, Modell, Rezept,
+  Normalisierung und Cacheformate unverändert lassen. Mehr Scope erst klären.
+
+Private Evidenzbasis: `/home/hermes/workspace/var/market-trader/`.
+Review: `reviews/learn1-r-review-20270101.md` relativ zu dieser Basis.
+Eigener neuer Testnachweis des Reviews: **47 passed / 1 skipped in 8.46 s**,
+Exit 0. Die zwei folgenden Defekte wurden zusätzlich synthetisch mit den
+tatsächlichen Produktfunktionen reproduziert, ohne GPU-Arbeit, Source-Load
+oder Fit. Grüne bestehende Tests decken diese Übergaben bislang nicht ab.
+
+### LEARN-1R-S1 — GPU-Report-Schema zwischen Erzeuger und Verbraucher schließen
+
+**Reproduzierter Fehler:** `_build_parent_final` legt den vom Child gemeldeten
+installierten Limiter unter `resources.observed.vram_limit_record` ab. Der
+Validator sucht stattdessen `resources.vram_limit`. Ein durch den echten
+Builder erzeugter CUDA-förmiger Abschluss wird als fehlender GPU-Limiter
+abgewiesen, obwohl der Installationsdatensatz enthalten ist. Das ist ein
+Schemafehler, kein Nachweis eines real gescheiterten GPU-Limiters.
+
+- [ ] Einen verbindlichen **Parent-Pfad** verwenden:
+  `resources.observed.vram_limit_record`, zugehörige Messung
+  `resources.observed.vram_observed_snapshot`. Der Child-Pfad
+  `child_report.resources.vram_limit` bleibt als eigener vorläufiger Scope
+  erkennbar. Nicht Parent- und Child-Schema vermischen.
+- [ ] Builder, gespeicherten Parent-Abschluss und Validator auf dieses Schema
+  abstimmen; keinen zweiten Schattenpfad nur zum Grünmachen ergänzen. Kein
+  CUDA-Check entfernen, keine Lücke durch Akzeptieren beliebiger Alternativen
+  oder von `None` als erfolgreicher Installation verdecken.
+- [ ] Installationsstatus/Enforcement, passendes Device, konfigurierte Grenze
+  und benötigte echte Messfelder konsistent prüfen. CPU bleibt ehrlich N/A.
+  Fehlendes/fehlgeschlagenes Enforcement oder fehlende GPU-Pflichtmessung darf
+  nicht als volle GPU-Abnahme gelten. Bei nötiger Formatänderung bewusst
+  versionieren; alte Abschlussdateien nicht nachträglich umschreiben.
+- [ ] **RED→GREEN-Produzent-Verbraucher-Test:** CUDA-förmigen synthetischen
+  Child-Datensatz durch den tatsächlichen Builder, tatsächliche finale
+  Persistenz/Readback und den tatsächlichen Validator führen. Auf dem
+  CPU-Testhost sind das nur JSON-Metadaten, keine GPU-Allokation. Nicht nur
+  eine handgeschriebene bereits passende Parent-Fixture validieren.
+- [ ] Negativfälle: fehlender Datensatz, nicht installierter Limiter, falsches
+  Device, widersprüchlicher Cap/Status und fehlende Messung. Keine Source-
+  Daten oder echten Caches dafür öffnen. Ein positiver A+B-Gate-Smoke darf nur
+  einen abgefangenen Source-Loader-Sentinel erreichen, niemals trainieren.
+
+### LEARN-1R-S2 — Readback des vollständigen verbindlichen Abschlussinhalts
+
+**Reproduzierter Fehler:** `_verify_final_readback` vergleicht nur ausgewählte
+Header-/Finalisierungsfelder. Ein gespeicherter Abschluss mit veränderter
+Ressourcenmessung UND falscher Cache-Identität wird weiterhin akzeptiert.
+
+- [ ] Vollständigen verbindlichen JSON-Inhalt des beabsichtigten finalen
+  Berichts gegen den echten On-disk-Readback prüfen, statt einer dünnen
+  Header-Whitelist. Zulässige Darstellungsunterschiede wie Schlüsselreihenfolge
+  sind keine semantischen Änderungen. Keine pauschale Float-Toleranz und keine
+  Gleichsetzung von fehlendem Feld/null oder bool/Integer verwenden.
+- [ ] Insbesondere Caps, Ressourcen/Peaks/Missing-Flags, sämtliche Source-/
+  Cache-/Stats-/Codeidentitäten, Probe-Coverage, eingebettete Child-Messungen,
+  Lernverdict/Inconclusive, Terminalstatus und finale Verifikationsfelder
+  schützen. Etwaige absichtlich ausgenommene Felder vorab eng begründen und
+  testen; keine Evidenzfelder oder deren Unterbäume pauschal ausschließen.
+- [ ] Payload vor jedem finalen Write festlegen. Auch der zweite Write mit
+  `finalization_verified` braucht vollständigen Readback. Gespeicherter und
+  zurückgegebener Abschluss müssen denselben verbindlichen Inhalt haben.
+- [ ] Schreib-/Rename-/Readback-/Validierungsfehler bleiben echte Nichtnull-
+  Fehler. Kein Erfolg durch best-effort, kein Fallback auf den Worker-Bericht,
+  keine Überdeckung eines Terminalfehlers durch ein vorhandenes `completed`.
+  Bestehende Stop-/Cap-/Fehlervorrangregeln erhalten.
+- [ ] **RED→GREEN-Mutationstests, jeweils nur eine Änderung:** Ressourcenwert,
+  Cap, jede wesentliche Identitätsgruppe, Child-Messwert, Coverage, Verdict,
+  hinzugefügtes/entferntes Pflichtfeld und Bool-/Integer-Typwechsel. Jede
+  Mutation muss verweigert werden. Unveränderter realer Write/Readback und
+  bedeutungsgleiche JSON-Formatierung müssen weiter funktionieren.
+- [ ] Zusätzlich einen kleinen echten Fake-Child/Subprozess durch den
+  öffentlichen Supervisor-Persistenzpfad prüfen; nicht nur den Vergleichs-
+  Helper isoliert mocken. Synthetische Daten, kein echter Markt-Fit.
+
+### LEARN-1R-S3 — unabhängige Abnahme, klare Dokumentation, STOPP
+
+- [ ] Neue Fälle zuerst gegen den ungeänderten Stand RED nachweisen; dann
+  gezielter Fix und GREEN. Genauen Interpreter, Commands, Exitcodes,
+  Tests/Skips, Zeitbudget und getestete Codeidentität sichern. Historische
+  47/53-Testzahlen nicht als aktuelle Ergebnisse kopieren.
+- [ ] Repair-Suite und einschlägige bestehende CLI-/Gate-/Reporttests erneut
+  ausführen; Trainer-/Array-/Normalisierungsregressionen angemessen separat
+  prüfen. Vollsuite nur mit festgelegtem Zeitbudget; Timeout ehrlich als
+  unvollständig melden. GPU-Skip ist weiterhin kein realer GPU-Nachweis.
+- [ ] Parent muss den Builder→persistierten Parent→Validator-Roundtrip und
+  die Einzelmutationen unabhängig selbst prüfen. Nach Codeänderung Graphify
+  aktualisieren. Änderungen außerhalb des erlaubten Scopes und historische
+  Artefaktänderungen per Vorher-/Nachher-Inventar ausschließen.
+- [ ] `LEARN1_RESULTS.md` mit aktuellem Status ergänzen: Reparaturtests,
+  unabhängige Abnahme und echter A-/GPU-Lauf sind verschiedene Gates. Frühere
+  Abnahmeaussagen mit diesem Nachtrag einordnen, nicht als Vollfreigabe stehen
+  lassen. Alte Messungen und Testberichte unverändert als Geschichte erhalten.
+- [ ] Datumsangabe **26. November 2026** im Umsetzungsabschnitt anhand echter
+  Ausführungsbelege klären; nicht einfach heutiges Datum als Ausführungsdatum
+  einsetzen. Ohne Beleg als ungeklärt markieren. Commit-/Push-Status nicht
+  durch veraltete Zukunftsform ersetzen: lokale Commits und tatsächlich
+  geprüften Remote-Stand getrennt benennen, keine neue Push-Freigabe ableiten.
+- [ ] **Abschluss: Diff + echte Testbelege + offene Punkte liefern und STOPP.**
+  Erst nach unabhängiger Abnahme ein korrigiertes A/input-Manifest zur
+  separaten Entscheidung vorlegen. Kein A-/B-/C-Start, Wakeup/Transfer,
+  Cache-Neubau, Commit/Push oder Deployment aus diesem Folgepaket.
+
+Ein später genehmigter echter A-Lauf muss das zusammengeführte Schema und den
+finalen Plattenbericht samt wirksamem GPU-Limit real bestätigen. Synthetische
+GPU-förmige Metadaten dürfen nicht als diese Hardwaremessung ausgegeben werden.
+PERF-1H bleibt abgeschlossen; keine Modell-/LR-/EMA-Änderung aus R-S ableiten.
+
+## Vorheriger Vertrag R1–R5 — umgesetzt, durch R-S-Nachtrag eingeschränkt
+
 Stand: **1. Januar 2027**. Dokumentationsauftrag Andreas, Discord
 `1588533465958326396`; Grundlage: unabhängiges Review des ersten Input-Runs.
 
-**Aktueller Qwen-Einstieg.** Dieser Nachtrag hat für die vier Review-Befunde
+**Historischer Qwen-Einstieg für R1–R5.** Dieser Nachtrag hatte für die vier Review-Befunde
 Vorrang vor älteren Aussagen „LEARN-1A abgeschlossen“ oder „weiter mit B/C“.
 Der [ursprüngliche LEARN-1-Vertrag](CNN_LEARNING_READINESS_PLAN.md) bleibt für
 Rezept, Lernkriterien, Daten-/Cache-Grenzen und getrennte Freigaben verbindlich.

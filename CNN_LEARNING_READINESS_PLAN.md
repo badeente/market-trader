@@ -1,6 +1,150 @@
 # LEARN-1 — Lernfähigkeit vor EMA-Ablation prüfen (Qwen-Vertrag)
 
-## Aktueller Qwen-Einstieg — 1. Januar 2027: zuerst LEARN-1R
+## Aktueller Qwen-Einstieg — 1. Januar 2027: A-DEVICE vor erneutem A-Versuch
+
+**Zuerst [LEARN1_REPAIR_PLAN.md — A-DEVICE-1–3](LEARN1_REPAIR_PLAN.md) lesen.**
+Andreas `1588613920589877319`: nur nächste Schritte dokumentieren. Der erste
+A-CORRECTED-Versuch ist real gelaufen, aber bei der indexlosen Geräteübergabe
+an den GPU-Allocator mit Exit 2 vor allen Input-Proben gescheitert. AMD/ROCm
+und die PyTorch-API `cuda` bleiben korrekt; internen Index auflösen, strengen
+Regressionstest und ehrlichen Limiter-Fehlerstatus ergänzen. Umsetzung separat
+freigeben, unabhängig abnehmen und STOPP; neuer A-Versuch mit neuem Manifest
+und neuem Outputpfad ebenfalls separat. [Originalbefund](LEARN1_RESULTS.md).
+R-S-Fixes nicht neu bauen, Caps nicht erhöhen, kein B/C oder Stack-Wechsel.
+
+## Vorheriger Qwen-Einstieg — 1. Januar 2027: A-CORRECTED vorbereiten
+
+Andreas, Discord `1588577328206839950`: den nachstehenden nächsten Schritt
+für Qwen dokumentieren. **Nur Dokumentation beauftragt, keine Run-Freigabe.**
+R-S1/R-S2 sind im unabhängig geprüften synthetischen Umfang behoben; nicht
+nochmals reparieren. Frischer eigener Nachweis: **83 passed / 1 skipped in
+9.22 s**, Exit 0; echter Parent-Builder erzeugt akzeptierten CUDA-förmigen
+Bericht; getrennte Ressourcen-/Cache-/Cap-Mutationen werden verweigert.
+Das ist kein echter GPU-/Lernnachweis und keine vollständige B-/C-Abnahme.
+Details: [LEARN1_RESULTS.md](LEARN1_RESULTS.md), private Review-Basis
+`/home/hermes/workspace/var/market-trader/`, dort
+`reviews/learn1-rs-followup-review-20270101.md`.
+
+**Nächste Reihenfolge:** konkretes A-CORRECTED-Manifest → Andreas' separates
+Go → genau ein öffentlicher `input`-Aufruf auf echter GPU → Originalberichte
+unabhängig bewerten → STOPP. Erst danach B separat vorschlagen/freigeben.
+`A-CORRECTED` ist nicht die Stage `curves`/LEARN-1C.
+
+### A-CORRECTED-1 — konkretes Manifest, Freigabe und unveränderte Identitäten
+
+- [ ] `AGENTS.md`/Graphify-first beachten; aktuellen HEAD und uncommittete
+  Dateihashes erfassen. Der aktuelle reparierte Arbeitsbaum ist maßgeblich,
+  nicht automatisch ein älterer Commit. Bestehende Änderungen bewahren.
+- [ ] Manifest mit **absoluten, tatsächlich verifizierten Zielpfaden** vorlegen:
+  GPU-Host, Repo, Interpreter, Source-Run, z-scoreter `candles+ema50`-Array-
+  Armcache, genau ein neuer privater Output-Pfad und lokale Evidenzablage.
+  „ap3-style venv“, „derselbe Cache“ und `<new-ts>` reichen nicht als finale
+  Run-Parameter. Keine Pfade anhand von Namensähnlichkeit erfinden.
+- [ ] Codeidentitäten des CLI-/Stage-Codes, Spec-/Source-/Cache-/TRAIN-Stats-
+  Identitäten und Kopie auf dem Ziel binden. Gleichen Source-/eligible-Vertrag
+  wie beim Original-A nutzen; strikte Cache-Trust-Prüfung bleibt aktiv.
+  Daten, Caches und Original-A-/H-Artefakte niemals überschreiben/neubauen.
+- [ ] Zielzustand lesen: reales GPU-Gerät, Torch/ROCm, freier RAM/VRAM/Platz,
+  cgroup-Grenzen, konkurrierende Arbeit und passender Interpreter. Bei anderem
+  Job, knappen Ressourcen oder Identitätsabweichung vor Ausführung stoppen.
+  Bei ausgeschaltetem/nicht erreichbarem Host Bedarf melden; Wakeup, Transfer,
+  Installation und späterer Shutdown nicht aus dem Dokumentationsauftrag ableiten.
+- [ ] **Budgetvorschlag, erneut zu bestätigen:** 900 s Wall / 6144 MiB RSS /
+  4096 MiB eigener Torch-GPU-Allocator / 268435456 Bytes Gesamtoutput.
+  Die CLI-Flags `max-wall-seconds`/`max-rss-mib` begrenzen ihren Child: diesen
+  Scope im Manifest ehrlich ausweisen. Vorlauf/Finalisierung und eine nötige
+  Gesamtjob-Begrenzung vorab klären; keine ungeprüfte Gesamtwall-Garantie oder
+  still zusätzliche Laufzeit behaupten. Logs/Modelle/Reports zählen gemeinsam.
+- [ ] Exakten argv aus den folgenden geprüften Optionen mit realen Werten
+  bilden: `scripts/serie1_learning_readiness.py --stage input --source-run ...
+  --array-cache-dir ... --output-dir ... --device cuda --seed 0
+  --max-wall-seconds ... --max-rss-mib ... --max-vram-mib ...
+  --max-output-bytes ...`. Dies ist ein **Manifest-Schema, kein ausführbarer
+  Befehl mit Platzhaltern**. Keine internen Worker-Flags direkt ausführen.
+- [ ] Manifest/identitätsgebundene Ausführung ausdrücklich freigeben lassen.
+  **Ohne dieses Go endet Qwens Arbeit bei Manifest und offenen Fragen.**
+
+### A-CORRECTED-2 — nach separatem Go genau eine echte Input-Messung
+
+- [ ] Nur freigegebenen öffentlichen Supervisor-Aufruf verwenden. Kein `all`,
+  kein CPU-Fallback und kein vorgeschalteter echter Fit oder Auto-Retry.
+  CLI erstellt ihren neuen Output-Ordner selbst; Launcher darf ihn nicht
+  vorher anlegen (`exist_ok=False`). Vorhandene Verzeichnisse nicht löschen.
+- [ ] Unveränderter Arm `candles+ema50`, Seed 0, acht M15-Kerzen, EMA50 als
+  train-only-zscore-normalisierter Skalar; 16 deterministische eligible-TRAIN-
+  Beispiele nach bestehender Auswahlregel, vier Invarianz-Kontrollen.
+  Kein Target-, Normalisierungs-, Modell-, LR- oder Auswahlwechsel.
+- [ ] Modellzustand ehrlich als frisch initialisiert/untrainiert ausweisen,
+  soweit der öffentliche Pfad wie bisher ohne verifizierten Checkpoint arbeitet.
+  Keine historischen trainierten Reaktionen rekonstruieren, keine Updates.
+- [ ] Bestehende begrenzte, tensorverifizierte Perturbation verwenden. Keine
+  Kandidaten-/Versuchs-/Sample-Erweiterung zum Grünmachen. Native EMA-Änderung
+  und isolierte Branch-Probes unterscheiden; keine Mindestprognoseänderung
+  erzwingen. Erwartete Bildinvarianzen separat erhalten.
+- [ ] Eigenes Allocator-Limit vor Model-/Tensorallokationen real installieren;
+  Device/Methodik, allocated/reserved und Peaks mit ihrem tatsächlichen Scope
+  sichern. Keine globale physische VRAM-Garantie, kein OOM-Stresstest und keine
+  fremden Jobs/Cache-Reclaim-Maßnahmen zur Erfüllung der Caps.
+- [ ] Bei Cap/technischem Fehler Teildaten und echten Nichtnull-Exit erhalten,
+  keinen Erfolg behaupten. Inconclusive-Coverage ist ein regulärer Befund,
+  kein Crash; auch dann STOPP statt Auto-B oder weiterem Versuch.
+
+### A-CORRECTED-3 — tatsächlichen finalen Abschluss unabhängig abnehmen
+
+- [ ] Reale Prozessexits, letzter Arbeitsstand, Teilbericht, Log/Transkript
+  und `learning_readiness.parent_final.json` aus dem neuen Run lesen. Ein
+  `completed` im vorläufigen Worker-Bericht allein reicht nicht. Keine
+  synthetischen GPU-förmigen Fixtures als Hardwarebeleg präsentieren.
+- [ ] Vollständiger finaler Parent-Readback und persistierte Identitäten
+  müssen passen. Report-Scope korrekt benennen: **Parent-Summary**
+  `probe_coverage`; **detaillierte Child-Messung**
+  `child_report.measurements.image_probe_coverage`. Keine erfundene
+  Top-Level-Parent-`measurements.image_probe_coverage` voraussetzen.
+- [ ] Volle geplante Geometrie-Coverage: 16 erwartete und tatsächlich wirksame
+  Bildproben, `complete=true`, keine fehlenden IDs. Sonst ausdrücklich
+  `inconclusive`/Teilabnahme mit den echten Zählern; Sample nicht austauschen
+  und alten 9/16-Befund nicht umdeuten. Branch-Deltas/Gradienten quantitativ
+  prüfen, Nullreaktionen nicht pauschal als Bug oder Featureurteil deuten.
+- [ ] Realen installierten Limiter und Messsnapshot unter
+  `resources.observed.vram_limit_record` und
+  `resources.observed.vram_observed_snapshot` nachweisen, mit passendem Device
+  und Caps. Fehlende GPU-Pflichtevidenz => keine volle GPU-Abnahme. Sonstige
+  nicht vorhandene Messwerte explizit fehlend, nie aus Caps ableiten.
+- [ ] Originaldateien/Code-/Source-/Cachebindungen und Grenzbelege prüfen;
+  Abbruch oder Finalisierungsfehler haben Vorrang. Neue Evidenz vollständig
+  lokal sichern, ohne Original-A-/H-Ergebnisse zu verändern.
+- [ ] `execution_status`, Exit, Coverage und Ressourcenabnahme getrennt vom
+  Lernverdict bewerten. A hat weiterhin `learning_readiness_passed=null`,
+  `ema_ablation_auto_unlock=false`: selbst ein guter A-Run beweist nur den
+  geprüften Eingabe-/Messpfad, weder Lernen noch Generalisierung/Profitabilität.
+
+### A-CORRECTED-4 — Befund dokumentieren, B vorbereiten und STOPP
+
+- [ ] `LEARN1_RESULTS.md` um den neuen, tatsächlich vorhandenen Runpfad,
+  Identitäten, echte Zahlen/Exits, fehlende Evidenz und unabhängiges Urteil
+  ergänzen. Historische Berichte bleiben unverändert. Kein Codefix, zweiter
+  Versuch oder größerer Cap ohne erneute konkrete Entscheidung.
+- [ ] Bei ausreichender A-Abnahme B **nur separat vorschlagen**: 64 verschiedene
+  echte TRAIN-Eingaben plus zwei synthetische Signal-Kontrollen, gleiche
+  Modell-/Adam-/MSE-/LR-Regeln, Seed 0, Batch 32, höchstens 200 Updates je Fit
+  und drei Fits insgesamt. B-Manifest, Host-Preflight und Budget separat
+  freigeben lassen; A-Go deckt B nicht ab.
+- [ ] Erst B beantwortet die gezielte Lernfähigkeitsfrage. Negativer Tiny-Fit
+  ist kein pauschales Underfitting-/EMA-Urteil; nach Interpretation C eventuell
+  separat freigeben. **Nach A-Auswertung STOPP, kein automatisches B/C, EMA-
+  Sweep, Deployment, Commit/Push oder Shutdown.** PERF-1H bleibt abgeschlossen.
+
+## Vorheriger Qwen-Einstieg — 1. Januar 2027: LEARN-1R-S1–S3
+
+**Zuerst den neuen R-S-Nachtrag in [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md)
+lesen**, Andreas `1588554708812046458`. R1–R5 nicht neu bauen. Zwei Restfehler
+schließen: GPU-Parent-Schema passt nicht zum Gate; Readback vergleicht nicht
+alle Evidenzfelder. Echter Builder→Persistenz→Validator-Test und einzelne
+Mutationsfälle sind Pflicht, danach unabhängige Abnahme/STOPP. Aktueller Befund:
+[LEARN1_RESULTS.md](LEARN1_RESULTS.md). Dokumentation ist keine Umsetzung oder
+Run-Freigabe; korrigierter A-Nachweis und B/C bleiben getrennte Entscheidungen.
+
+## Vorheriger Qwen-Einstieg — 1. Januar 2027: zuerst LEARN-1R
 
 **Vorrangiger Nachtrag:** [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md),
 Andreas `1588533465958326396`. Der Harness existiert inzwischen; der erste

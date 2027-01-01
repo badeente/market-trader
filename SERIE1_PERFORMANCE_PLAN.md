@@ -1,6 +1,35 @@
 # PERF-1 — Datenpipeline messen und gezielt beschleunigen
 
-## Aktueller Qwen-Einstieg — 1. Januar 2027: LEARN-1R
+## Aktueller Qwen-Einstieg — 1. Januar 2027: A-DEVICE
+
+**[LEARN1_REPAIR_PLAN.md — A-DEVICE-1–3](LEARN1_REPAIR_PLAN.md)**, Andreas
+`1588613920589877319`: nach A-Abbruch vor Input-Proben den kleinen internen
+GPU-Index-/Statusfix mit strengen Tests vorbereiten; AMD/ROCm behalten.
+Nach eigener Umsetzungsfreigabe unabhängig abnehmen und STOPP, dann neues
+A-Manifest zur separaten Freigabe. [Originalbefund](LEARN1_RESULTS.md).
+Kein neuer Run, keine größeren Caps oder Modell-/Pipeline-Optimierung aus
+diesem Dokumentationsauftrag. H bleibt abgeschlossen, kein B/C-Autostart.
+
+## Vorheriger Qwen-Einstieg — 1. Januar 2027: A-CORRECTED
+
+R-S1/R-S2 synthetisch erledigt; keine erneute Reparatur oder H-Wiederholung.
+Nächster Vertrag: **[CNN_LEARNING_READINESS_PLAN.md — A-CORRECTED-1–4](CNN_LEARNING_READINESS_PLAN.md)**,
+Andreas `1588577328206839950`: konkretes Manifest und Caps zur separaten
+Freigabe, dann genau einen echten GPU-Input-Lauf unabhängig auswerten und
+STOPP vor B. [Aktuelle Evidenz](LEARN1_RESULTS.md). Nur Dokumentation beauftragt,
+kein Run/Training, Cache-Neubau, Deployment oder Commit/Push daraus ableiten.
+
+## Vorheriger Qwen-Einstieg — 1. Januar 2027: LEARN-1R-S
+
+H bleibt abgeschlossen. Neuer begrenzter Folgeauftrag: **R-S1–R-S3** in
+[LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md), Andreas `1588554708812046458`.
+GPU-Schemaübergabe und vollständigen Readback absichern, echte Übergabe- und
+Mutationstests, unabhängige Abnahme/STOPP. R1–R5 nicht neu implementieren.
+Aktueller [Review-Befund](LEARN1_RESULTS.md) hat Vorrang vor früherer pauschaler
+Abnahme. Dieser Dokumentationsauftrag startet keine Umsetzung, Runs oder
+Publikation; korrigiertes A und B/C weiterhin separat freigeben.
+
+## Vorheriger Qwen-Einstieg — 1. Januar 2027: LEARN-1R
 
 H bleibt abgeschlossen. Nach dem unabhängigen Review des ersten A/input-Runs
 hat [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md) Vorrang vor den älteren

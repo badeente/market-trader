@@ -1,6 +1,27 @@
 # Roadmap: reproduzierbare Trading-Forschung und Backtests
 
-> **Aktueller Qwen-Einstieg (01.01.2027): [LEARN-1R-Reparaturpaket](LEARN1_REPAIR_PLAN.md).**
+> **Aktueller Qwen-Einstieg (01.01.2027): [A-DEVICE-1–3](LEARN1_REPAIR_PLAN.md).**
+> Echter A-Versuch fehlgeschlagen (Exit 2 vor Input-Proben): internen Torch-
+> Geräteindex für den Limiter korrekt auflösen, streng testen und Statusbericht
+> ehrlich machen. AMD/ROCm bleibt; kein Stack-Wechsel. Nach eigener Umsetzung
+> unabhängig prüfen/STOPP, neuen A-Versuch separat freigeben. [Stand](LEARN1_RESULTS.md).
+> Dokumentationsauftrag `1588613920589877319` startet weder Codefix noch Run.
+
+> **Vorheriger Qwen-Einstieg (01.01.2027): [A-CORRECTED-1–4](CNN_LEARNING_READINESS_PLAN.md).**
+> R-S1/R-S2 im geprüften synthetischen Umfang geschlossen. Jetzt konkretes
+> Manifest vorbereiten, separate Freigabe abwarten, genau einen echten GPU-
+> Input-Lauf unabhängig auswerten und vor B stoppen. [Stand](LEARN1_RESULTS.md).
+> Dokumentationsauftrag `1588577328206839950` startet keinen Run; B/C/EMA und
+> Publishing bleiben separat. H bleibt abgeschlossen, Reparaturen nicht neu bauen.
+
+> **Vorheriger Qwen-Einstieg (01.01.2027): [LEARN-1R-S1–S3](LEARN1_REPAIR_PLAN.md).**
+> R1–R5 nicht neu bauen: zwei verbleibende Übergabefehler zwischen GPU-
+> Berichterzeugung/Gate und vollständigem Readback mit passenden Tests schließen,
+> unabhängig prüfen und STOPP. [Aktuelle Teilabnahme](LEARN1_RESULTS.md).
+> Dokumentationsauftrag `1588554708812046458` ist keine Umsetzung/Run-Freigabe;
+> A-CORRECTED und B/C bleiben getrennt zu genehmigen. H bleibt abgeschlossen.
+
+> **Vorheriger Qwen-Einstieg (01.01.2027): [LEARN-1R-Reparaturpaket](LEARN1_REPAIR_PLAN.md).**
 > Nach dem nur teilweise abgenommenen A/input-Run zuerst vier Harness-Lücken
 > mit R1–R5 und unabhängigen Tests schließen, dann stoppen. Umsetzung separat
 > freigeben; kein neuer Run aus diesem Dokumentationsauftrag. Erst über einen

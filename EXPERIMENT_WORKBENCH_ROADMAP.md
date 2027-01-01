@@ -1,6 +1,36 @@
 # Roadmap-Entwurf: ML-Experimentierumgebung für market-trader
 
-## Aktueller Nachtrag — 1. Januar 2027: LEARN-1R für Qwen
+## Aktueller Nachtrag — 1. Januar 2027: A-DEVICE für Qwen
+
+**Einstieg: [LEARN1_REPAIR_PLAN.md — A-DEVICE-1–3](LEARN1_REPAIR_PLAN.md).**
+Andreas `1588613920589877319`: Dokumentation eines kleinen Index-/Statusfixes
+nach dem echten A-Abbruch (Exit 2 vor Input-Messungen). Keine falsche NVIDIA-
+Umstellung: AMD/ROCm und `torch.cuda` bleiben. Nach eigener Umsetzungsfreigabe
+strenge Index-/Nichtnull-Index-/Fehlerstatus-Tests und unabhängige Abnahme,
+dann STOPP; nur neues A-Manifest vorschlagen. [Befund](LEARN1_RESULTS.md).
+Kein Retry, größerer Cap, Training/B/C, Deployment oder Commit/Push aus diesem Auftrag.
+
+## Vorheriger Nachtrag — 1. Januar 2027: A-CORRECTED für Qwen
+
+**Aktueller Einstieg: [CNN_LEARNING_READINESS_PLAN.md — A-CORRECTED-1–4](CNN_LEARNING_READINESS_PLAN.md).**
+Andreas `1588577328206839950`: R-S1/R-S2 synthetisch erledigt; keinen Neubau
+beginnen. Konkretes Manifest mit echten Pfaden/Codeidentitäten und zu bestätigenden
+Caps vorlegen. Erst nach eigenem Run-Go genau ein GPU-Input-Lauf, dessen echte
+Coverage-/Ressourcen-/Parent-Evidenz unabhängig prüfen und STOPP. B danach nur
+separat freigeben. [Aktueller Stand](LEARN1_RESULTS.md). Jetzt nur Dokumentation,
+keine Ausführung, kein Training/Sweep/Deployment/Push aus diesem Auftrag.
+
+## Vorheriger Nachtrag — 1. Januar 2027: LEARN-1R-S für Qwen
+
+**Neuer Einstieg: [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md), R-S1–R-S3.**
+Andreas `1588554708812046458`: GPU-Parent-Schema mit dem Gate abstimmen,
+vollständigen finalen Readback prüfen, Übergaben/Einzelmutationen testen und
+unabhängig abnehmen lassen. Vorige pauschale Repair-Abnahme ist durch den
+[aktuellen Befund](LEARN1_RESULTS.md) eingeschränkt. Kein R1–R5-Neubau.
+Jetzt nur Dokumentation; Umsetzung und jeder reale A-/B-/C-Job separat
+freigeben. Nach Umsetzung STOPP, kein automatisches Training/Deployment/Push.
+
+## Vorheriger Nachtrag — 1. Januar 2027: LEARN-1R für Qwen
 
 **Aktueller Einstieg: [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md).**
 Dokumentationsauftrag Andreas `1588533465958326396`; A ist nach Review nur

@@ -1,6 +1,33 @@
 # PERF-1H — ausführbarer Implementierungs- und Messvertrag für Qwen
 
-## Aktueller Verweis — 1. Januar 2027: H nicht wiederholen, zuerst LEARN-1R
+## Aktueller Verweis — 1. Januar 2027: H abgeschlossen, A-DEVICE zuerst
+
+Qwen liest **[LEARN1_REPAIR_PLAN.md — A-DEVICE-1–3](LEARN1_REPAIR_PLAN.md)**,
+Andreas `1588613920589877319`. Echter A-Versuch mit Exit 2 vor Proben
+abgebrochen; internen Torch-Device-Index und wahrheitsgetreuen Limiter-Status
+gezielt korrigieren/testen, AMD/ROCm nicht austauschen. Umsetzung separat
+freigeben, unabhängig abnehmen/STOPP; weiterer A-Versuch nur mit neuem
+Manifest/Go. [Befund](LEARN1_RESULTS.md). Jetzt nur Doku, kein H-/B-/C-Run.
+
+## Vorheriger Verweis — 1. Januar 2027: H abgeschlossen, A-CORRECTED vorbereiten
+
+Die beiden R-S-Lücken sind im geprüften synthetischen Umfang geschlossen.
+Qwen liest **[CNN_LEARNING_READINESS_PLAN.md — A-CORRECTED-1–4](CNN_LEARNING_READINESS_PLAN.md)**,
+Andreas `1588577328206839950`: konkretes Manifest/Pfade/Codeidentität/Caps
+zur Freigabe vorlegen. Erst nach eigenem Go genau ein echter GPU-Input-Lauf,
+unabhängige Auswertung/STOPP; B/C separat. [Stand](LEARN1_RESULTS.md). Dieser
+Dokumentationsauftrag startet nichts; H und die Reparaturen nicht neu bauen.
+
+## Vorheriger Verweis — 1. Januar 2027: H abgeschlossen, LEARN-1R-S zuerst
+
+Qwen liest **R-S1–R-S3** in [LEARN1_REPAIR_PLAN.md](LEARN1_REPAIR_PLAN.md),
+Andreas `1588554708812046458`: GPU-Report/Gate-Schema und vollständigen
+Readback samt Übergabe-/Mutationstests reparieren, unabhängig prüfen und
+stoppen. [Abnahme derzeit eingeschränkt](LEARN1_RESULTS.md); kein R1–R5-
+Neubau und kein H-Neulauf. Nur Dokumentation beauftragt; Umsetzung sowie
+echte A-/B-/C-Runs und Budgets separat bestätigen lassen.
+
+## Vorheriger Verweis — 1. Januar 2027: H nicht wiederholen, zuerst LEARN-1R
 
 **H ist abgeschlossen.** Der aktuelle Qwen-Einstieg ist das begrenzte
 [LEARN-1R-Reparaturpaket](LEARN1_REPAIR_PLAN.md), Andreas
